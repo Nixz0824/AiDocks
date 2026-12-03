@@ -5,6 +5,9 @@ namespace LineDock.Services;
 
 internal static class CrashLog
 {
+    private const long MaxBytes = 2 * 1024 * 1024;
+    private static readonly object WriteGate = new();
+
     private static string DirectoryPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "LineDock");
@@ -13,10 +16,19 @@ internal static class CrashLog
     {
         try
         {
-            Directory.CreateDirectory(DirectoryPath);
-            File.AppendAllText(
-                Path.Combine(DirectoryPath, "error.log"),
-                $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} {Redact(message)}{Environment.NewLine}");
+            lock (WriteGate)
+            {
+                Directory.CreateDirectory(DirectoryPath);
+                var logPath = Path.Combine(DirectoryPath, "error.log");
+                if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxBytes)
+                {
+                    File.Move(logPath, logPath + ".old", true);
+                }
+
+                File.AppendAllText(
+                    logPath,
+                    $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} {Redact(message)}{Environment.NewLine}");
+            }
         }
         catch
         {

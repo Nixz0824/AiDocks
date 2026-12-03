@@ -6,7 +6,7 @@ namespace QuotaDock.Services;
 
 public sealed class QuotaService : IDisposable
 {
-    private readonly HttpClient _httpClient = OutboundHttp.Create(TimeSpan.FromSeconds(15), "QuotaDock/0.2");
+    private readonly HttpClient _httpClient = OutboundHttp.Create(TimeSpan.FromSeconds(15), $"QuotaDock/{AppUpdate.CurrentVersion}");
     private readonly IReadOnlyList<IQuotaProvider> _providers;
     private readonly QuotaCacheStore _cache;
 
@@ -107,8 +107,14 @@ public sealed class QuotaService : IDisposable
             ["cursor"] = new("cursor", "Cursor Usage", "▸", "#F4F4F5",
                 [new QuotaWindow("包含用量", 34, now.AddDays(5), TimeSpan.FromDays(30)), new QuotaWindow("API 用量", 67, now.AddDays(5), TimeSpan.FromDays(30))],
                 now, ProviderState.Ready),
-            ["gemini"] = new("gemini", "Gemini Usage", "✦", "#8AB4F8",
-                [new QuotaWindow("每日限额", 22, now.AddHours(11), TimeSpan.FromHours(24))],
+            ["gemini-antigravity"] = new("gemini-antigravity", "Antigravity", "✦", "#A8C7FA",
+                [new QuotaWindow("Pro 限额", 28, now.AddHours(6), TimeSpan.FromHours(24)), new QuotaWindow("Flash 限额", 12, now.AddHours(6), TimeSpan.FromHours(24))],
+                now, ProviderState.Ready),
+            ["gemini-cli"] = new("gemini-cli", "Gemini CLI", "✦", "#8AB4F8",
+                [new QuotaWindow("Pro 限额", 35, now.AddHours(11), TimeSpan.FromHours(24)), new QuotaWindow("Flash 限额", 14, now.AddHours(11), TimeSpan.FromHours(24))],
+                now, ProviderState.Ready),
+            ["gemini-aistudio"] = new("gemini-aistudio", "AI Studio", "✦", "#66D9EF",
+                [new QuotaWindow("每日限额", 18, now.AddHours(11), TimeSpan.FromHours(24))],
                 now, ProviderState.Ready)
         };
 

@@ -99,7 +99,7 @@ internal static class ClientDetector
     ];
 
     private static readonly int[] SocksPorts =
-        [1080, 10808, 1081, 1082, 1086, 1087, 20170, 6153, 10808, 7890, 1085, 10801];
+        [1080, 10808, 1081, 1082, 1086, 1087, 20170, 6153, 7890, 1085, 10801];
 
     private static readonly HashSet<int> IgnorePorts =
     [
@@ -120,17 +120,24 @@ internal static class ClientDetector
         "grok", "twindock", "linedock", "quotadock", "cursor", "windsurf"
     };
 
+    private static readonly string[] NonProxyTunnelHints =
+    [
+        "tailscale", "zerotier", "hamachi", "radmin", "hyper-v", "vmware", "virtualbox", "wsl", "docker"
+    ];
+
     private static readonly string[] TunnelHints =
     [
-        "tap", "tun", "wintun", "wireguard", "clash", "meta", "sing-box", "singbox",
-        "verykuai", "cloudflare warp", "warp", "tailscale", "zerotier", "sstap",
-        "outline", "tun2socks", "wintun", "meta tun", "letsvpn", "nordlynx", "proton",
-        "openvpn", "tap-windows", "mihomo", "netch", "hiddify", "lantern"
+        "tap-windows", "wintun", "clash", "meta tun", "sing-box", "singbox",
+        "verykuai", "cloudflare warp", "warp", "sstap",
+        "outline", "tun2socks", "letsvpn", "nordlynx", "proton",
+        "openvpn", "mihomo", "netch", "hiddify", "lantern", "tun", "tap"
     ];
 
     private static readonly object CacheLock = new();
     private static ClientPresence? _cached;
     private static long _cachedUntil;
+    private static readonly object ProbeCacheLock = new();
+    private static readonly Dictionary<(int Port, int Pid), (long Until, bool IsHttp, bool IsSocks)> ProbeCache = new();
 
     public static ClientPresence Peek()
     {
@@ -143,7 +150,7 @@ internal static class ClientDetector
             }
 
             _cached = Detect();
-            _cachedUntil = now + 3000;
+            _cachedUntil = now + 10_000;
             return _cached;
         }
     }
@@ -264,6 +271,11 @@ internal static class ClientDetector
     internal static bool LooksLikeTunnel(string name, string description)
     {
         var blob = $"{name} {description}";
+        if (NonProxyTunnelHints.Any(hint => blob.Contains(hint, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
         return TunnelHints.Any(hint => blob.Contains(hint, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -311,12 +323,13 @@ internal static class ClientDetector
                                     !IsIgnoredProcess(item.Pid, processes))
                      .Take(6))
         {
-            if (LooksLikeHttpProxy(item.Port))
+            var (isHttp, isSocks) = CachedProbePort(item.Port, item.Pid);
+            if (isHttp)
             {
                 return ("127.0.0.1", item.Port, false, item.Pid);
             }
 
-            if (LooksLikeSocksProxy(item.Port))
+            if (isSocks)
             {
                 return ("127.0.0.1", item.Port, true, item.Pid);
             }
@@ -354,6 +367,33 @@ internal static class ClientDetector
     {
         var owner = processes.FirstOrDefault(item => item.Pid == pid);
         return string.IsNullOrWhiteSpace(owner.Name) || IgnoreProcessNames.Contains(owner.Name);
+    }
+
+    private static (bool IsHttp, bool IsSocks) CachedProbePort(int port, int pid)
+    {
+        var now = Environment.TickCount64;
+        var key = (port, pid);
+        lock (ProbeCacheLock)
+        {
+            if (ProbeCache.TryGetValue(key, out var cached) && now < cached.Until)
+            {
+                return (cached.IsHttp, cached.IsSocks);
+            }
+        }
+
+        var isHttp = LooksLikeHttpProxy(port);
+        var isSocks = !isHttp && LooksLikeSocksProxy(port);
+        lock (ProbeCacheLock)
+        {
+            if (ProbeCache.Count > 64)
+            {
+                ProbeCache.Clear();
+            }
+
+            ProbeCache[key] = (now + 60_000, isHttp, isSocks);
+        }
+
+        return (isHttp, isSocks);
     }
 
     internal static bool LooksLikeHttpProxy(int port) =>
@@ -532,10 +572,10 @@ internal static class ClientDetector
 
 internal sealed class LiveLocalProxy : IWebProxy
 {
-    // Domestic services must not be sent through the overseas VPN proxy: the CN gas stations
-    // (codebuddy.cn / workbuddy.cn / copilot.tencent.com / minimaxi.com / *.cn) are reachable
-    // directly and some of them reject or throttle the tunnel path.
-    private static readonly string[] DomesticHosts = ["tencent.com", "minimaxi.com"];
+    // Domestic services must not be sent through the overseas VPN proxy: the CN hosts
+    // (codebuddy.cn / workbuddy.cn / copilot.tencent.com / minimaxi.com / api.kimi.com / *.cn)
+    // are reachable directly and some of them reject or throttle the tunnel path.
+    private static readonly string[] DomesticHosts = ["tencent.com", "minimaxi.com", "kimi.com", "baidu.com"];
 
     internal static bool IsDomesticHost(string host)
     {

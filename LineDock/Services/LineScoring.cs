@@ -12,26 +12,35 @@ internal static class LineScoring
 
     public static ProbeSnapshot Classify(ProbeSnapshot draft, IReadOnlyList<ProbeSnapshot> history)
     {
+        var mainland = draft.Endpoints.FirstOrDefault(item => item.Id.Equals(ProbeCatalog.Mainland.Id, StringComparison.OrdinalIgnoreCase))
+                       ?? draft.Endpoints.FirstOrDefault(item => !item.Overseas);
         var overseas = draft.Endpoints.Where(item => item.Overseas).ToArray();
-        var mainland = draft.Endpoints.FirstOrDefault(item => !item.Overseas);
-        var overseasOk = overseas.Any(item => item.Ok);
+        var monitored = overseas.Length > 0
+            ? overseas
+            : draft.Endpoints.Where(item => !item.Id.Equals(ProbeCatalog.Mainland.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var monitoredOk = monitored.Any(item => item.Ok);
         var mainlandOk = mainland?.Ok == true;
-        var latencies = overseas.Where(item => item.Ok).Select(item => item.LatencyMs).ToArray();
+        var latencies = monitored.Where(item => item.Ok).Select(item => item.LatencyMs).ToArray();
         var currentLatency = Median(latencies);
         var window = history.Append(draft).TakeLast(18).ToArray();
-        var overseasAttempts = window.SelectMany(item => item.Endpoints.Where(endpoint => endpoint.Overseas)).ToArray();
-        var loss = overseasAttempts.Length == 0
-            ? (overseasOk ? 0 : 100)
-            : 100d * overseasAttempts.Count(item => !item.Ok) / overseasAttempts.Length;
-        var recentLatencies = window
-            .SelectMany(item => item.Endpoints.Where(endpoint => endpoint.Overseas && endpoint.Ok))
-            .Select(item => item.LatencyMs)
+        var monitoredAttempts = window
+            .SelectMany(item => item.Endpoints.Where(endpoint =>
+                overseas.Length > 0
+                    ? endpoint.Overseas
+                    : !endpoint.Id.Equals(ProbeCatalog.Mainland.Id, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+        var loss = monitoredAttempts.Length == 0
+            ? (monitoredOk ? 0 : 100)
+            : 100d * monitoredAttempts.Count(item => !item.Ok) / monitoredAttempts.Length;
+        var recentLatencies = monitoredAttempts
+            .Where(endpoint => endpoint.Ok)
+            .Select(endpoint => endpoint.LatencyMs)
             .ToArray();
         var jitter = Jitter(recentLatencies);
         var health = Health(loss, currentLatency ?? (recentLatencies.Length == 0 ? null : Median(recentLatencies)), jitter);
         var clientOrPath = draft.Client.AnyClient || draft.Client.TunnelUp || draft.Client.SystemProxy;
-        var status = Connect(mainlandOk, overseasOk, clientOrPath, currentLatency);
-        var pip = Worst(overseas, mainlandOk, clientOrPath);
+        var status = Connect(mainlandOk, monitoredOk, clientOrPath, currentLatency);
+        var pip = Worst(monitored, mainlandOk, clientOrPath);
 
         return new ProbeSnapshot
         {
@@ -42,7 +51,7 @@ internal static class LineScoring
             Location = draft.Location,
             DirectOverseasOk = draft.DirectOverseasOk,
             MainlandOk = mainlandOk,
-            OverseasOk = overseasOk,
+            OverseasOk = monitoredOk,
             OverseasLatencyMs = currentLatency,
             MainlandLatencyMs = mainland is { Ok: true } ? mainland.LatencyMs : null,
             LossPercent = Math.Round(loss, 1),

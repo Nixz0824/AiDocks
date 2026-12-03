@@ -21,6 +21,7 @@ internal sealed class OfficialStatusClient : IDisposable
     private readonly HttpClient _http;
     private readonly Dictionary<string, (DateTimeOffset At, OfficialStatus Value)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+    private (DateTimeOffset At, IReadOnlyDictionary<string, OfficialStatus> Map)? _hubCache;
 
     public OfficialStatusClient()
     {
@@ -29,7 +30,9 @@ internal sealed class OfficialStatusClient : IDisposable
             AutomaticDecompression = System.Net.DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(3),
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            AllowAutoRedirect = true
+            AllowAutoRedirect = true,
+            Proxy = new LiveLocalProxy(),
+            UseProxy = true
         })
         {
             Timeout = TimeSpan.FromSeconds(8)
@@ -57,7 +60,9 @@ internal sealed class OfficialStatusClient : IDisposable
                 StringComparer.OrdinalIgnoreCase);
         }
 
-        var hubTask = ReadHubAsync(cancellationToken);
+        var hubTask = new Lazy<Task<IReadOnlyDictionary<string, OfficialStatus>>>(
+            () => ReadHubCachedAsync(cancellationToken),
+            LazyThreadSafetyMode.ExecutionAndPublication);
         var tasks = selected.Select(target => ReadOneAsync(target, hubTask, cancellationToken)).ToArray();
         await Task.WhenAll(tasks);
         var map = new Dictionary<string, OfficialStatus>(StringComparer.OrdinalIgnoreCase);
@@ -104,7 +109,7 @@ internal sealed class OfficialStatusClient : IDisposable
             "https://r.jina.ai/https://status.claude.com/api/v2/status.json",
             "https://status.claude.com/api/v2/status.json"
         ],
-        "gemini" =>
+        "gemini" or "gemini-antigravity" or "gemini-cli" or "gemini-aistudio" =>
         [
             "https://status.cloud.google.com/incidents.json",
             "https://modelstatus.ai/api/provider/google/status",
@@ -239,7 +244,7 @@ internal sealed class OfficialStatusClient : IDisposable
 
     private async Task<OfficialStatus> ReadOneAsync(
         ProbeTarget target,
-        Task<IReadOnlyDictionary<string, OfficialStatus>> hubTask,
+        Lazy<Task<IReadOnlyDictionary<string, OfficialStatus>>> hubTask,
         CancellationToken cancellationToken)
     {
         lock (_gate)
@@ -255,7 +260,13 @@ internal sealed class OfficialStatusClient : IDisposable
             }
         }
 
-        foreach (var url in UrlsFor(target.Id))
+        var urls = UrlsFor(target.Id);
+        if (urls.Count == 0)
+        {
+            return Store(target.Id, Unknown(target.Id));
+        }
+
+        foreach (var url in urls)
         {
             var fetched = await FetchAsync(url, cancellationToken);
             if (fetched is null)
@@ -273,19 +284,43 @@ internal sealed class OfficialStatusClient : IDisposable
         IReadOnlyDictionary<string, OfficialStatus> hub;
         try
         {
-            hub = await hubTask;
+            hub = await hubTask.Value;
         }
         catch
         {
             hub = new Dictionary<string, OfficialStatus>(StringComparer.OrdinalIgnoreCase);
         }
 
-        if (hub.TryGetValue(target.Id, out var fromHub) && fromHub.Level is not OfficialLevel.Unknown)
+        var hubLookupId = IsGeminiId(target.Id) ? "gemini" : target.Id;
+        if (hub.TryGetValue(hubLookupId, out var fromHub) && fromHub.Level is not OfficialLevel.Unknown)
         {
-            return Store(target.Id, fromHub);
+            return Store(target.Id, new OfficialStatus { TargetId = target.Id, Level = fromHub.Level, Label = fromHub.Label });
         }
 
         return Store(target.Id, Unknown(target.Id));
+    }
+
+    private async Task<IReadOnlyDictionary<string, OfficialStatus>> ReadHubCachedAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_hubCache is { } cached)
+            {
+                var ttl = cached.Map.Count > 0 ? FreshTtl : MissTtl;
+                if (DateTimeOffset.Now - cached.At < ttl)
+                {
+                    return cached.Map;
+                }
+            }
+        }
+
+        var fresh = await ReadHubAsync(cancellationToken);
+        lock (_gate)
+        {
+            _hubCache = (DateTimeOffset.Now, fresh);
+        }
+
+        return fresh;
     }
 
     private async Task<IReadOnlyDictionary<string, OfficialStatus>> ReadHubAsync(CancellationToken cancellationToken)
@@ -500,7 +535,7 @@ internal sealed class OfficialStatusClient : IDisposable
 
     private static OfficialStatus ParseGoogleIncidents(string targetId, JsonElement incidents)
     {
-        if (!targetId.Equals("gemini", StringComparison.OrdinalIgnoreCase))
+        if (!IsGeminiId(targetId))
         {
             return Unknown(targetId);
         }
@@ -559,6 +594,10 @@ internal sealed class OfficialStatusClient : IDisposable
 
         yield return trimmed[start..];
     }
+
+    private static bool IsGeminiId(string id) =>
+        id.Equals("gemini", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase);
 
     private static string? HubId(string name) => name.Trim().ToLowerInvariant() switch
     {

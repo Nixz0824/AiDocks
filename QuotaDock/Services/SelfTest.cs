@@ -307,7 +307,8 @@ internal static class SelfTest
                     var provider = new WorkBuddyQuotaProvider(
                         client,
                         [new DomesticEndpoint($"http://127.0.0.1:{workbuddySummaryStub.Port}/billing/meter/get-user-resource-summary", Post: true, Body: """{"productCode":"p_tcaca"}""")],
-                        new DomesticEndpoint($"http://127.0.0.1:{workbuddyResourceStub.Port}/v2/billing/meter/get-user-resource", Post: true, Body: """{"productCode":"p_tcaca"}"""));
+                        new DomesticEndpoint($"http://127.0.0.1:{workbuddyResourceStub.Port}/v2/billing/meter/get-user-resource", Post: true, Body: """{"productCode":"p_tcaca"}"""),
+                        ["AIDOCKS_SELFTEST_TOKEN"]);
                     var workbuddySnapshot = Fetch(provider);
                     Require(workbuddySnapshot.State == ProviderState.Ready && workbuddySnapshot.Windows.Count == 2, "WorkBuddy two-call pipeline reaches Ready");
                     Require(workbuddySnapshot.Windows.All(window => window.ResetsAt is not null), "WorkBuddy resets survive the two-call pipeline");
@@ -405,6 +406,38 @@ internal static class SelfTest
                     // Test cleanup is best-effort.
                 }
             }
+            Require(!ClientDetector.LooksLikeTunnel("Tailscale", "Tailscale Tunnel"), "Tailscale is not an overseas VPN tunnel");
+            Require(!ClientDetector.LooksLikeTunnel("ZeroTier One", "ZeroTier Virtual Port"), "ZeroTier is not an overseas VPN tunnel");
+            Require(ClientDetector.LooksLikeTunnel("Meta", "Clash Meta Tun Adapter"), "Clash Meta Tun is still detected");
+            Require(LiveLocalProxy.IsDomesticHost("api.kimi.com"), "Kimi API bypasses overseas proxy");
+            Require(AppUpdate.IsAllowedDownloadUrl("https://github.com/Nixz0824/AiDocks/releases/download/v0.3.2/QuotaDock.exe"), "GitHub release URL allowed");
+            Require(!AppUpdate.IsAllowedDownloadUrl("http://evil.example/QuotaDock.exe"), "non-GitHub HTTP URL rejected");
+            Require(QuotaDock.Native.WinSqlite.ToUri(@"C:\Users\a#b\state.vscdb").Contains("%23", StringComparison.Ordinal), "SQLite URI escapes hash");
+            var pastAt = DateTimeOffset.Now.AddHours(-2);
+            var pastVm = new QuotaDock.ViewModels.ProviderViewModel(new QuotaSnapshot("codex", "Codex Usage", "⌬", "#20E3A2",
+                [new QuotaWindow("5 小时限额", 20, DateTimeOffset.Now.AddHours(3), TimeSpan.FromHours(5))], pastAt, ProviderState.Ready));
+            Require(pastVm.StatusText == $"更新于 {pastAt.ToLocalTime():HH:mm}", "StatusText reflects snapshot UpdatedAt");
+
+            using var geminiModelStream = JsonStream("""
+                {"buckets":[{"modelId":"gemini-2.5-pro","remainingFraction":0.6,"resetTime":"2026-09-04T00:00:00Z"},{"modelId":"gemini-2.5-flash","remainingFraction":0.9,"resetTime":"2026-09-04T00:00:00Z"}]}
+                """);
+            var geminiGrouped = GeminiQuotaProvider.ParseUsageAsync(geminiModelStream, CancellationToken.None).GetAwaiter().GetResult();
+            Require(geminiGrouped.Count == 2 && geminiGrouped[0].Label == "Pro 限额" && geminiGrouped[1].Label == "Flash 限额", "Gemini CLI model buckets grouped");
+            Require(ProviderCatalog.Normalize(["gemini"]).Contains("gemini-cli"), "legacy gemini maps to gemini-cli");
+            Require(ProviderCatalog.GeminiSubIds[0] == "gemini-antigravity", "Antigravity is first under Gemini submenu");
+            var agSnap = AntigravityQuotaProvider.ParseSnapshot("""{"windows":[{"label":"Gemini Pro","usedPercent":35}]}""");
+            Require(agSnap.Count == 1 && Math.Abs(agSnap[0].UsedPercent - 35) < 0.01, "Antigravity snapshot parser");
+
+            using var codexEmptyCycle = JsonStream("""{"rate_limit":{"primary_window":null,"secondary_window":null}}""");
+            var codexZero = CodexQuotaProvider.ParseUsageAsync(codexEmptyCycle, CancellationToken.None).GetAwaiter().GetResult();
+            Require(codexZero.Count == 1 && Math.Abs(codexZero[0].UsedPercent) < 0.01, "Codex null cycle windows treated as 0% used");
+            Require(LocalCredential.Extract("""{"iCubeAuthInfo://icube.cloudide":"{\"token\":\"trae-jwt-123\"}"}""") == "trae-jwt-123", "Trae iCubeAuthInfo stringified JSON extraction");
+            Require(LocalCredential.Extract("[providers.other]\napi_key = \"sk-other\"\n[providers.\"managed:kimi-code\"]\napi_key = \"sk-kimi-real\"") == "sk-kimi-real", "Kimi TOML prefers managed:kimi-code section");
+            Require(QuotaDock.Native.WinSqlite.ToUri(@"C:\Users\a\state.vscdb", immutable: true).Contains("immutable=1", StringComparison.Ordinal), "SQLite immutable URI mode");
+            Require(ProviderCatalog.All.First(item => item.Id == "cursor").DisplayName == "Grok Build", "Cursor renamed to Grok Build");
+            var fbUrl = AppUpdate.BuildFeedbackUrl("Authorization: Bearer secret123456");
+            Require(AppUpdate.IsAllowedDownloadUrl(fbUrl) && !fbUrl.Contains("secret123456", StringComparison.Ordinal), "Feedback URL is valid GitHub URL and redacted");
+
             return 0;
         }
         catch (Exception exception)

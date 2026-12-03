@@ -14,6 +14,7 @@ internal sealed class QuotaCacheStore
     };
     private readonly string _path;
     private readonly object _gate = new();
+    private Dictionary<string, QuotaSnapshot>? _memory;
 
     public QuotaCacheStore(string? path = null)
     {
@@ -41,7 +42,7 @@ internal sealed class QuotaCacheStore
     {
         lock (_gate)
         {
-            var cache = LoadUnlocked();
+            var cache = EnsureLoadedUnlocked();
             var changed = false;
             var merged = fresh.Select(snapshot => MergeOne(snapshot, cache, ref changed)).ToList();
             if (changed)
@@ -57,7 +58,7 @@ internal sealed class QuotaCacheStore
     {
         lock (_gate)
         {
-            var cache = LoadUnlocked();
+            var cache = EnsureLoadedUnlocked();
             var changed = false;
             var merged = MergeOne(fresh, cache, ref changed);
             if (changed)
@@ -90,8 +91,19 @@ internal sealed class QuotaCacheStore
     {
         lock (_gate)
         {
-            return LoadUnlocked();
+            return new Dictionary<string, QuotaSnapshot>(EnsureLoadedUnlocked(), StringComparer.OrdinalIgnoreCase);
         }
+    }
+
+    private Dictionary<string, QuotaSnapshot> EnsureLoadedUnlocked()
+    {
+        if (_memory is not null)
+        {
+            return _memory;
+        }
+
+        _memory = LoadUnlocked();
+        return _memory;
     }
 
     private Dictionary<string, QuotaSnapshot> LoadUnlocked()

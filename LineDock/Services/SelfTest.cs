@@ -120,6 +120,39 @@ internal static class SelfTest
             Require(LineCopy.StatusTitle(LineStatus.Unstable, "Grok") == "Grok偏慢", "slow title");
             Require(Geometry.Parse(RailGeometry.BuildPath(272, 0)).Bounds.Width > 0, "rail path");
             Require(LineDock.Controls.BrandIcon.AllMarksParse(), "domestic official marks parse");
+            Require(!ClientDetector.LooksLikeTunnel("Tailscale", "Tailscale Tunnel"), "Tailscale is not an overseas VPN tunnel");
+            Require(!ClientDetector.LooksLikeTunnel("ZeroTier One", "ZeroTier Virtual Port"), "ZeroTier is not an overseas VPN tunnel");
+            Require(ClientDetector.LooksLikeTunnel("Meta", "Clash Meta Tun Adapter"), "Clash Meta Tun is still detected");
+            Require(LiveLocalProxy.IsDomesticHost("api.kimi.com"), "Kimi API bypasses overseas proxy");
+            Require(AppUpdate.IsAllowedDownloadUrl("https://github.com/Nixz0824/AiDocks/releases/download/v0.3.2/LineDock.exe"), "GitHub release URL allowed");
+            Require(!AppUpdate.IsAllowedDownloadUrl("http://evil.example/LineDock.exe"), "non-GitHub HTTP URL rejected");
+            var domesticFirst = LineScoring.Classify(new ProbeSnapshot
+            {
+                Client = new ClientPresence { DisplayName = "直连", PathLabel = "直连" },
+                Endpoints =
+                [
+                    new EndpointResult { Id = "kimi-cn", Label = "Kimi 国内", Overseas = false, Ok = true, LatencyMs = 150 },
+                    new EndpointResult { Id = "cn", Label = "国内", Overseas = false, Ok = true, LatencyMs = 22 }
+                ]
+            }, []);
+            Require(domesticFirst.MainlandLatencyMs == 22, "Mainland latency always uses cn benchmark");
+            Require(domesticFirst.PipSourceId == "kimi-cn", "domestic-only targets still score properly");
+            Require(ProbeCatalog.Normalize(["gemini"]).SequenceEqual(["gemini-cli"]), "legacy gemini maps to gemini-cli");
+            Require(ProbeCatalog.Find("gemini-antigravity") is not null && ProbeCatalog.Find("gemini-aistudio") is not null, "Gemini sub-platform probes exist");
+            Require(LineCopy.LocationName("MY") == "马来西亚" && LineCopy.LocationName("CH") == "瑞士", "expanded country names");
+            var lineVm = new LineDock.ViewModels.LineViewModel(ProbeCatalog.Find("codex")!);
+            lineVm.Apply(new ProbeSnapshot
+            {
+                Client = new ClientPresence { SystemProxy = true, DisplayName = "WeirdVpn_乱码Core" },
+                MainlandOk = true,
+                Location = "SG",
+                Endpoints = [new EndpointResult { Id = "codex", Label = "Codex", Overseas = true, Ok = true, LatencyMs = 72 }]
+            }, []);
+            Require(lineVm.Subtitle == "代理已连接 · 新加坡" && !lineVm.Subtitle.Contains("WeirdVpn", StringComparison.Ordinal), "VPN software name never appears in LineDock subtitle");
+            Require(ProbeCatalog.Find("cursor")?.Label == "Grok Build", "Cursor renamed to Grok Build in LineDock");
+            var fbUrl = AppUpdate.BuildFeedbackUrl("Authorization: Bearer secret123456");
+            Require(AppUpdate.IsAllowedDownloadUrl(fbUrl) && !fbUrl.Contains("secret123456", StringComparison.Ordinal), "Feedback URL is valid GitHub URL and redacted");
+
             return 0;
         }
         catch (Exception exception)

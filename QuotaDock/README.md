@@ -9,9 +9,9 @@ AiDocks 系列的额度监测子线。截图、三条产品线对照和仓库级
 - Codex：先读取 `%CODEX_HOME%\auth.json`；凭据缺失或过期时，短暂启动隐藏的 `codex app-server` 调用只读 `account/rateLimits/read`，查询后立即退出。ChatGPT Desktop 与 Codex 共用这一套登录和额度，加号里只保留 Codex。
 - OpenCode：读取本机 `opencode auth login` 写入的 Go API Key（`~/.local/share/opencode/auth.json` 的 `opencode-go` 条目，兼容 `opencode.json` 配置与 `OPENCODE_GO_API_KEY` 环境变量），查询官方 `GET /zen/go/v1/usage` 的 5 小时滚动、周、月三窗口。不碰 Zen 按量余额（官方无此 API，不捏造）。
 - Grok：读取 `%GROK_HOME%\auth.json`；令牌被拒绝时，隐藏运行一次无生成请求的 `grok models` 让官方 CLI 尝试续期，再重试额度。
-- Cursor：读取 Cursor 桌面应用本机登录，查询包含用量和 API 用量。不写入 Cursor 的登录文件。
+- Grok Build（原 Cursor）：读取 Grok Build / Cursor 桌面应用本机登录，查询包含用量和 API 用量。优先只读免锁读取，不写入也不拷贝巨型数据库。
 - Claude：读取 `~/.claude/.credentials.json`，查询 5 小时限额和周限额。
-- Gemini：读取 `~/.gemini/oauth_creds.json`，查询每日限额。
+- Gemini：加号菜单内含次级菜单，可独立勾选 Antigravity（反重力）、Gemini CLI（按模型分组显示限额）和 AI Studio。
 - 左右边缘磁吸、拖动黑色窄轨换边、多显示器工作区定位。
 - Codenotch 风格的空闲收缩、窄轨展开、额度环绘制和 Provider 卡片交叉切换动效。
 - 不进入 Alt+Tab、不显示任务栏按钮、不抢焦点；透明区域点击穿透。

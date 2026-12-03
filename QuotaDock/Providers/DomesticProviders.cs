@@ -56,8 +56,20 @@ internal static class LocalCredential
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var app = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var kimiCodeHome = Environment.GetEnvironmentVariable("KIMI_CODE_HOME");
         foreach (var hint in hints)
         {
+            if (hint.Contains("{KimiCodeHome}", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(kimiCodeHome))
+                {
+                    continue;
+                }
+
+                yield return hint.Replace("{KimiCodeHome}", kimiCodeHome.Trim(), StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
             yield return hint
                 .Replace("{Home}", home, StringComparison.OrdinalIgnoreCase)
                 .Replace("{AppData}", app, StringComparison.OrdinalIgnoreCase)
@@ -73,27 +85,72 @@ internal static class LocalCredential
         }
 
         var trimmed = text.Trim();
-        if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
+        if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
         {
-            var toml = Regex.Match(trimmed, @"(?:api_key|access_token|token)\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
-            if (toml.Success)
+            try
             {
-                return toml.Groups[1].Value.Trim();
+                using var document = JsonDocument.Parse(trimmed);
+                return ExtractElement(document.RootElement);
             }
-
-            return trimmed.Contains('\n') ? null : trimmed;
+            catch (JsonException)
+            {
+                // TOML files frequently begin with a [section] header; fall through to TOML parsing.
+            }
         }
 
-        using var document = JsonDocument.Parse(trimmed);
-        return ExtractElement(document.RootElement);
+        var sectionMatch = Regex.Match(
+            trimmed,
+            @"\[providers\.[^\]]*kimi[^\]]*\]([\s\S]*?)(?:\r?\n\[|\z)",
+            RegexOptions.IgnoreCase);
+        if (sectionMatch.Success)
+        {
+            var sectionKey = Regex.Match(
+                sectionMatch.Groups[1].Value,
+                @"(?:api_key|access_token|token)\s*=\s*""([^""]+)""",
+                RegexOptions.IgnoreCase);
+            if (sectionKey.Success && !string.IsNullOrWhiteSpace(sectionKey.Groups[1].Value))
+            {
+                return sectionKey.Groups[1].Value.Trim();
+            }
+        }
+
+        var toml = Regex.Match(trimmed, @"(?:api_key|access_token|token)\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        if (toml.Success)
+        {
+            return toml.Groups[1].Value.Trim();
+        }
+
+        return trimmed.Contains('\n') ? null : trimmed;
     }
 
     private static string? ExtractElement(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.String)
         {
-            var value = element.GetString();
-            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            var value = element.GetString()?.Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            if (value.StartsWith('{') && value.EndsWith('}'))
+            {
+                try
+                {
+                    using var nestedDoc = JsonDocument.Parse(value);
+                    var nestedToken = ExtractElement(nestedDoc.RootElement);
+                    if (!string.IsNullOrWhiteSpace(nestedToken))
+                    {
+                        return nestedToken;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Not embedded JSON; treat as a plain token below.
+                }
+            }
+
+            return value;
         }
 
         if (element.ValueKind == JsonValueKind.Array)
@@ -133,9 +190,22 @@ internal static class LocalCredential
 
         foreach (var name in new[] { "auth", "credentials", "oauth", "data" })
         {
-            if (element.TryGetProperty(name, out var nested) && nested.ValueKind == JsonValueKind.Object)
+            if (element.TryGetProperty(name, out var nested) && nested.ValueKind is JsonValueKind.Object or JsonValueKind.String)
             {
                 var value = ExtractElement(nested);
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (property.Name.Contains("iCubeAuthInfo", StringComparison.OrdinalIgnoreCase) ||
+                property.Name.Contains("authInfo", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = ExtractElement(property.Value);
                 if (!string.IsNullOrWhiteSpace(value))
                 {
                     return value;
@@ -150,7 +220,8 @@ internal static class LocalCredential
 internal enum DomesticAuthStyle
 {
     Bearer,
-    Bare
+    Bare,
+    CloudIdeJwt
 }
 
 internal sealed record DomesticEndpoint(
@@ -193,9 +264,13 @@ internal static class DomesticHttp
         try
         {
             using var request = new HttpRequestMessage(endpoint.Post ? HttpMethod.Post : HttpMethod.Get, endpoint.Url);
-            request.Headers.TryAddWithoutValidation(
-                "Authorization",
-                endpoint.Auth == DomesticAuthStyle.Bare ? token : $"Bearer {token}");
+            var authValue = endpoint.Auth switch
+            {
+                DomesticAuthStyle.Bare => token,
+                DomesticAuthStyle.CloudIdeJwt => $"Cloud-IDE-JWT {token}",
+                _ => $"Bearer {token}"
+            };
+            request.Headers.TryAddWithoutValidation("Authorization", authValue);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             request.Headers.TryAddWithoutValidation("User-Agent", "AiDocks/0.3");
             if (endpoint.Headers is { } headers)
@@ -339,8 +414,10 @@ internal sealed class DomesticQuotaProvider(HttpClient httpClient, DomesticSpec 
 internal sealed class WorkBuddyQuotaProvider(
     HttpClient httpClient,
     DomesticEndpoint[]? summaryEndpoints = null,
-    DomesticEndpoint? resourceEndpoint = null) : IQuotaProvider
+    DomesticEndpoint? resourceEndpoint = null,
+    string[]? envKeys = null) : IQuotaProvider
 {
+    private static readonly string[] DefaultEnvKeys = ["CODEBUDDY_AUTH_TOKEN", "WORKBUDDY_TOKEN"];
     private static readonly DomesticEndpoint[] DefaultSummaryEndpoints =
     [
         new("https://www.codebuddy.cn/billing/meter/get-user-resource-summary", Post: true, Body: """{"productCode":"p_tcaca"}"""),
@@ -354,6 +431,7 @@ internal sealed class WorkBuddyQuotaProvider(
 
     private readonly DomesticEndpoint[] _summaryEndpoints = summaryEndpoints ?? DefaultSummaryEndpoints;
     private readonly DomesticEndpoint _resourceEndpoint = resourceEndpoint ?? DefaultResourceEndpoint;
+    private readonly string[] _envKeys = envKeys ?? DefaultEnvKeys;
 
     public string Id => "workbuddy";
     public string DisplayName => "WorkBuddy";
@@ -366,13 +444,15 @@ internal sealed class WorkBuddyQuotaProvider(
         try
         {
             token = LocalCredential.ReadToken(
-                ["CODEBUDDY_AUTH_TOKEN", "WORKBUDDY_TOKEN"],
-                [
-                    @"{LocalAppData}\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info",
-                    @"{LocalAppData}\CodeBuddyExtension\Data\Public\auth\codebuddy-desktop.info",
-                    @"{Home}\.codebuddy\settings.json",
-                    @"{Home}\.workbuddy\auth.json"
-                ]);
+                _envKeys,
+                envKeys is not null
+                    ? []
+                    : [
+                        @"{LocalAppData}\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info",
+                        @"{LocalAppData}\CodeBuddyExtension\Data\Public\auth\codebuddy-desktop.info",
+                        @"{Home}\.codebuddy\settings.json",
+                        @"{Home}\.workbuddy\auth.json"
+                    ]);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -470,7 +550,7 @@ internal static class DomesticProviders
             "kimi", "Kimi", "◐", "#F5C518",
             "请先运行 kimi login（Kimi Code CLI），或设置 KIMI_API_KEY。",
             ["KIMI_API_KEY", "KIMI_CODE_API_KEY", "MOONSHOT_API_KEY"],
-            [@"{Home}\.kimi-code\credentials.json", @"{Home}\.kimi-code\config.toml", @"{Home}\.kimi\config.toml"],
+            [@"{KimiCodeHome}\credentials.json", @"{KimiCodeHome}\config.toml", @"{Home}\.kimi-code\credentials.json", @"{Home}\.kimi-code\config.toml", @"{Home}\.kimi\config.toml"],
             [new DomesticEndpoint("https://api.kimi.com/coding/v1/usages")],
             Kimi),
 
@@ -499,22 +579,26 @@ internal static class DomesticProviders
             [@"{Home}\.zcode\credentials.json", @"{Home}\.bigmodel\api_key", @"{Home}\.zai\api_key"],
             [
                 new DomesticEndpoint("https://open.bigmodel.cn/api/monitor/usage/quota/limit", Auth: DomesticAuthStyle.Bare),
+                new DomesticEndpoint("https://open.bigmodel.cn/api/monitor/usage/quota/limit", Auth: DomesticAuthStyle.Bearer),
                 new DomesticEndpoint("https://api.z.ai/api/monitor/usage/quota/limit")
             ],
             Glm),
 
         new(
             "qoder", "Qoder", "◆", "#FF6A00",
-            "请先登录 Qoder 桌面端，或设置 QODER_PAT（pt- 开头）。",
-            ["QODER_PAT", "QODER_TOKEN", "QODER_API_KEY"],
+            "请先登录 Qoder 桌面端，或设置 QODER_PAT / QODER_PERSONAL_ACCESS_TOKEN（pt- 开头）。",
+            ["QODER_PERSONAL_ACCESS_TOKEN", "QODER_PAT", "QODER_TOKEN", "QODER_API_KEY", "QODERCN_PERSONAL_ACCESS_TOKEN", "QODERCN_PAT", "QODERCN_API_KEY"],
             [
                 @"{Home}\.qoder-cn\credentials.json",
                 @"{Home}\.qoder\credentials.json",
-                @"{AppData}\Qoder CN\User\globalStorage\credentials.json"
+                @"{AppData}\Qoder CN\User\globalStorage\credentials.json",
+                @"{AppData}\Qoder\User\globalStorage\credentials.json"
             ],
             [
                 new DomesticEndpoint("https://openapi.qoder.com.cn/api/v2/quota/usage"),
-                new DomesticEndpoint("https://openapi.qoder.sh/api/v2/quota/usage")
+                new DomesticEndpoint("https://api.qoder.com.cn/api/v2/quota/usage"),
+                new DomesticEndpoint("https://openapi.qoder.sh/api/v2/quota/usage"),
+                new DomesticEndpoint("https://api.qoder.com/api/v2/quota/usage")
             ],
             Qoder),
 
@@ -528,16 +612,18 @@ internal static class DomesticProviders
                 @"{AppData}\TRAE SOLO CN\User\globalStorage\storage.json"
             ],
             [
-                new DomesticEndpoint("https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage", Post: true, Body: "{}"),
-                new DomesticEndpoint("https://api.trae.ai/trae/api/v2/pay/ide_user_ent_usage", Post: true, Body: "{}")
+                new DomesticEndpoint("https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage", Post: true, Body: """{"require_usage":true,"req_source":1}""", Auth: DomesticAuthStyle.CloudIdeJwt),
+                new DomesticEndpoint("https://api.trae.cn/trae/api/v1/pay/ide_user_ent_usage", Post: true, Body: """{"require_usage":true,"req_source":1}""", Auth: DomesticAuthStyle.CloudIdeJwt),
+                new DomesticEndpoint("https://api.trae.ai/trae/api/v2/pay/ide_user_ent_usage", Post: true, Body: """{"require_usage":true,"req_source":1}""", Auth: DomesticAuthStyle.CloudIdeJwt),
+                new DomesticEndpoint("https://api.trae.ai/trae/api/v1/pay/ide_user_ent_usage", Post: true, Body: """{"require_usage":true,"req_source":1}""", Auth: DomesticAuthStyle.CloudIdeJwt)
             ],
             Trae),
 
         new(
             "minimax", "MiniMax", "▬", "#E11D48",
-            "请先订阅 MiniMax Token Plan 并设置 MINIMAX_API_KEY。",
+            "请先订阅 MiniMax M Plan（或旧版 Token Plan）并设置 MINIMAX_API_KEY。",
             ["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "MINIMAX_INTL_API_KEY"],
-            [@"{Home}\.mmx\config.json", @"{Home}\.minimax\credentials.json"],
+            [@"{Home}\.mmx\config.json", @"{Home}\.minimax-code\credentials.json", @"{Home}\.minimax-code\config.json", @"{Home}\.minimax\credentials.json"],
             [
                 new DomesticEndpoint("https://www.minimaxi.com/v1/token_plan/remains"),
                 new DomesticEndpoint("https://www.minimax.io/v1/token_plan/remains")
@@ -1300,4 +1386,5 @@ internal static class DomesticProviders
         };
     }
 }
+
 

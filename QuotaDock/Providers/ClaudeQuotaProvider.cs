@@ -17,6 +17,11 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
         Environment.GetEnvironmentVariable("CLAUDE_OAUTH_CLIENT_ID")
         ?? "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
+    private readonly object _tokenGate = new();
+    private string? _cachedSourceRefresh;
+    private string? _cachedAccessToken;
+    private DateTimeOffset _cachedExpiresAt;
+
     public string Id => "claude";
     public string DisplayName => "Claude Usage";
     public string Glyph => "✶";
@@ -42,7 +47,9 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
         var token = credentials.AccessToken;
         if (credentials.IsExpired && !string.IsNullOrWhiteSpace(credentials.RefreshToken))
         {
-            token = await TryRefreshAsync(credentials.RefreshToken, cancellationToken) ?? token;
+            token = GetCachedToken(credentials.RefreshToken)
+                    ?? await TryRefreshAsync(credentials.RefreshToken, cancellationToken)
+                    ?? token;
         }
 
         return await FetchWithTokenAsync(token, credentials.RefreshToken, true, cancellationToken);
@@ -53,7 +60,7 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
         using var request = new HttpRequestMessage(HttpMethod.Get, UsageUrl);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.TryAddWithoutValidation("anthropic-beta", "oauth-2025-04-20");
-        request.Headers.UserAgent.ParseAdd("claude-cli/2.1.0");
+        request.Headers.UserAgent.ParseAdd("claude-code/2.1.0");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         try
@@ -63,6 +70,7 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
             {
                 if (allowRefresh && !string.IsNullOrWhiteSpace(refreshToken))
                 {
+                    InvalidateCachedToken(refreshToken);
                     var refreshed = await TryRefreshAsync(refreshToken, cancellationToken);
                     if (!string.IsNullOrWhiteSpace(refreshed))
                     {
@@ -212,7 +220,16 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            return document.RootElement.TryGetProperty("access_token", out var token) ? token.GetString() : null;
+            var accessToken = document.RootElement.TryGetProperty("access_token", out var token) ? token.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(accessToken))
+            {
+                var expiresIn = document.RootElement.TryGetProperty("expires_in", out var exp) && exp.TryGetInt64(out var seconds) && seconds > 120
+                    ? TimeSpan.FromSeconds(seconds - 90)
+                    : TimeSpan.FromMinutes(45);
+                StoreCachedToken(refreshToken, accessToken, expiresIn);
+            }
+
+            return accessToken;
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or OperationCanceledException)
         {
@@ -222,6 +239,43 @@ public sealed class ClaudeQuotaProvider(HttpClient httpClient) : IQuotaProvider
             }
 
             return null;
+        }
+    }
+
+    private string? GetCachedToken(string refreshToken)
+    {
+        lock (_tokenGate)
+        {
+            if (string.Equals(_cachedSourceRefresh, refreshToken, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(_cachedAccessToken) &&
+                DateTimeOffset.UtcNow < _cachedExpiresAt)
+            {
+                return _cachedAccessToken;
+            }
+
+            return null;
+        }
+    }
+
+    private void StoreCachedToken(string refreshToken, string accessToken, TimeSpan ttl)
+    {
+        lock (_tokenGate)
+        {
+            _cachedSourceRefresh = refreshToken;
+            _cachedAccessToken = accessToken;
+            _cachedExpiresAt = DateTimeOffset.UtcNow + ttl;
+        }
+    }
+
+    private void InvalidateCachedToken(string refreshToken)
+    {
+        lock (_tokenGate)
+        {
+            if (string.Equals(_cachedSourceRefresh, refreshToken, StringComparison.Ordinal))
+            {
+                _cachedAccessToken = null;
+                _cachedExpiresAt = DateTimeOffset.MinValue;
+            }
         }
     }
 

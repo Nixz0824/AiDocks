@@ -44,7 +44,7 @@ public sealed class OpenCodeQuotaProvider(HttpClient httpClient) : IQuotaProvide
         using var request = new HttpRequestMessage(HttpMethod.Get, UsageUrl);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.UserAgent.ParseAdd("QuotaDock/0.5.3");
+        request.Headers.UserAgent.ParseAdd($"QuotaDock/{Services.AppUpdate.CurrentVersion}");
 
         try
         {

@@ -15,8 +15,6 @@ using LineDock.Models;
 using LineDock.Native;
 using LineDock.Services;
 using LineDock.ViewModels;
-using FormsScreen = System.Windows.Forms.Screen;
-using DrawingPoint = System.Drawing.Point;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 using Color = System.Windows.Media.Color;
 
@@ -36,6 +34,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly DispatcherTimer _hideTimer;
     private readonly DispatcherTimer _railCollapseTimer;
     private readonly DispatcherTimer _recoveryRefreshTimer;
+    private readonly DispatcherTimer _updateCheckTimer;
+    private UpdateResult? _availableUpdate;
     private readonly SpringWindowAnimator _snapAnimator;
     private readonly OutsideClickWatcher _outsideClick = new();
     private readonly bool _demoMode;
@@ -87,11 +87,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         Lines = new ObservableCollection<LineViewModel>(
             ProbeCatalog.Selected(_settings.EnabledTargetIds).Select(target => new LineViewModel(target)));
-        CatalogItems = new ObservableCollection<CatalogItemViewModel>(
-            ProbeCatalog.Overseas.Select(item => new CatalogItemViewModel(
-                item.Id,
-                item.Label,
-                _settings.EnabledTargetIds.Contains(item.Id, StringComparer.OrdinalIgnoreCase))));
+        CatalogItems = new ObservableCollection<CatalogItemViewModel>(BuildCatalogItems(_settings.EnabledTargetIds));
         IntervalLabel = $"探测间隔  {_settings.IntervalSeconds} 秒";
         _outsideClick.ButtonDown += OnOutsideMouseDown;
         _probeService.OfficialReady += official => Dispatcher.BeginInvoke(() => ApplyOfficial(official));
@@ -122,6 +118,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _recoveryRefreshTimer.Stop();
             _ = RefreshAsync();
         };
+        _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+        _updateCheckTimer.Tick += (_, _) => _ = CheckUpdateSilentlyAsync();
 
         _snapAnimator = new SpringWindowAnimator(this);
         _snapAnimator.Completed += (_, _) =>
@@ -177,6 +175,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PlaceAtSavedPosition();
         CollapseRail(true);
         _refreshTimer.Start();
+        if (!_demoMode && !_motionPreview)
+        {
+            _updateCheckTimer.Start();
+            _ = CheckUpdateSilentlyAsync(12_000);
+        }
         try
         {
             await RefreshAsync();
@@ -232,6 +235,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _hideTimer.Stop();
         _railCollapseTimer.Stop();
         _recoveryRefreshTimer.Stop();
+        _updateCheckTimer.Stop();
         _snapAnimator.Stop();
         System.Windows.Media.CompositionTarget.Rendering -= OnShapeMorphFrame;
         _refreshCancellation?.Cancel();
@@ -326,7 +330,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             }
 
             _lastRefreshAt = DateTimeOffset.Now;
-            _history.Save();
+            _history.ScheduleSave();
         }
         catch (OperationCanceledException)
         {
@@ -837,7 +841,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         EnsureFloatingChrome();
         Left = _dragStartLeft + point.X - _dragStartCursor.X;
         Top = _dragStartTop + point.Y - _dragStartCursor.Y;
-        var screen = FormsScreen.FromPoint(new DrawingPoint(cursor.X, cursor.Y));
+        var screen = NativeMethods.ScreenFromPoint(cursor.X, cursor.Y);
         _lastWorkArea = ScreenWorkingAreaInDip(screen);
         AddDragSample(point);
         e.Handled = true;
@@ -924,7 +928,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        var screen = FormsScreen.FromPoint(new DrawingPoint(cursor.X, cursor.Y));
+        var screen = NativeMethods.ScreenFromPoint(cursor.X, cursor.Y);
         var work = ScreenWorkingAreaInDip(screen);
         if (work.Width <= 1 || work.Height <= 1)
         {
@@ -941,10 +945,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SnapToCurrentScreen(DockEdge edge)
     {
         var dpi = VisualTreeHelper.GetDpi(this);
-        var centerPixels = new DrawingPoint(
+        var screen = NativeMethods.ScreenFromPoint(
             (int)Math.Round((Left + Width / 2) * dpi.DpiScaleX),
             (int)Math.Round((Top + Height / 2) * dpi.DpiScaleY));
-        var screen = FormsScreen.FromPoint(centerPixels);
         SnapToEdge(edge, ScreenWorkingAreaInDip(screen), 0, 0);
     }
 
@@ -1049,14 +1052,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void PlaceAtSavedPosition()
     {
-        var screen = FormsScreen.PrimaryScreen ?? FormsScreen.AllScreens[0];
+        var screen = NativeMethods.PrimaryScreen();
         var work = ScreenWorkingAreaInDip(screen);
         _lastWorkArea = work;
         Left = DockedLeft(work, _settings.Edge);
         Top = ClampTop(work, work.Top + Math.Clamp(_settings.VerticalOffset, 0, 1) * Math.Max(0, work.Height - Height), Height);
     }
 
-    private Rect ScreenWorkingAreaInDip(FormsScreen screen)
+    private Rect ScreenWorkingAreaInDip(NativeMethods.DisplayScreen screen)
     {
         var dpi = VisualTreeHelper.GetDpi(this);
         var scaleX = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
@@ -1242,11 +1245,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _railCollapseTimer.Stop();
         ExpandRail();
         // Original 6-row picker chrome plus the interval row: padding 8+8, three 28px rows, divider 2+1+6, six 36px rows.
-        const double height = 8 + 28 + 28 + 28 + 2 + 1 + 6 + 6 * 36 + 8;
+        const double height = 8 + 28 + 28 + 28 + 28 + 28 + 2 + 1 + 6 + 6 * 36 + 8;
         PickerSurface.Height = height;
         PickerCard.Height = height;
         RefreshStartupCheck();
-        UpdateLabel.Text = "检查更新";
+        RefreshLabel.Text = "立即刷新";
+        SyncUpdateIndicator();
+        FeedbackLabel.Text = "问题反馈";
         FitWindowToPicker(height);
         PlacePopup(PickerSurface, PickerPointer, RailGeometry.PlusTop + 20, height);
         ShowPopup(PickerSurface, PickerTranslate, PickerScale);
@@ -1287,13 +1292,43 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         e.Handled = true;
     }
 
+    private async void RefreshItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        RefreshLabel.Text = "正在刷新…";
+        try
+        {
+            await RefreshAsync();
+            if (!_closed)
+            {
+                RefreshLabel.Text = "已刷新";
+            }
+        }
+        catch
+        {
+            if (!_closed)
+            {
+                RefreshLabel.Text = "刷新失败";
+            }
+        }
+    }
+
     private async void UpdateItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        if (_availableUpdate is { Kind: UpdateKind.Available } pending)
+        {
+            UpdateLabel.Text = pending.Message;
+            AppUpdate.Open(pending.Url);
+            return;
+        }
+
         UpdateLabel.Text = "正在检查…";
         try
         {
             var result = await AppUpdate.CheckAsync(CancellationToken.None);
+            _availableUpdate = result.Kind is UpdateKind.Available ? result : null;
+            SyncUpdateIndicator();
             UpdateLabel.Text = result.Message;
             if (result.Kind is UpdateKind.Available)
             {
@@ -1306,29 +1341,295 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private async Task CheckUpdateSilentlyAsync(int initialDelayMs = 0)
+    {
+        try
+        {
+            if (initialDelayMs > 0)
+            {
+                await Task.Delay(initialDelayMs);
+            }
+
+            if (_closed)
+            {
+                return;
+            }
+
+            var result = await AppUpdate.CheckAsync(CancellationToken.None);
+            if (_closed)
+            {
+                return;
+            }
+
+            _availableUpdate = result.Kind is UpdateKind.Available ? result : null;
+            SyncUpdateIndicator();
+        }
+        catch
+        {
+            // Silent background update check must never surface errors.
+        }
+    }
+
+    private void SyncUpdateIndicator()
+    {
+        var hasUpdate = _availableUpdate is { Kind: UpdateKind.Available };
+        var dotVis = hasUpdate ? Visibility.Visible : Visibility.Collapsed;
+        PlusUpdateDot.Visibility = dotVis;
+        MenuUpdateDot.Visibility = dotVis;
+        UpdateLabel.Text = hasUpdate ? _availableUpdate!.Message : "检查更新";
+    }
+
+    private void FeedbackItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        var summary = BuildRedactedDiagnostics();
+        try
+        {
+            System.Windows.Clipboard.SetText(summary);
+        }
+        catch
+        {
+            // Clipboard access is best-effort.
+        }
+
+        AppUpdate.OpenFeedback(summary);
+        FeedbackLabel.Text = "已打开反馈页";
+    }
+
+    private string BuildRedactedDiagnostics()
+    {
+        var lines = new List<string>
+        {
+            $"App: LineDock {AppUpdate.CurrentVersion}",
+            $"OS: {Environment.OSVersion}"
+        };
+        foreach (var line in Lines)
+        {
+            lines.Add($"- {line.Id}: {line.Subtitle} | {line.DelayValue} | {line.LossValue} | {line.OfficialText}");
+        }
+
+        return CrashLog.Redact(string.Join("\n", lines));
+    }
+
     private void RefreshStartupCheck()
     {
         StartupCheckMark.Text = StartupLaunch.IsEnabled() ? "✓" : string.Empty;
     }
 
+    private static IEnumerable<CatalogItemViewModel> BuildCatalogItems(IEnumerable<string> enabledIds)
+    {
+        var enabled = ProbeCatalog.Normalize(enabledIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var grokAdded = false;
+        var geminiAdded = false;
+        var grokSet = new HashSet<string>(["cursor", "grok"], StringComparer.OrdinalIgnoreCase);
+        var geminiSet = ProbeCatalog.GeminiSubIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in ProbeCatalog.Overseas)
+        {
+            if (grokSet.Contains(item.Id))
+            {
+                if (grokAdded)
+                {
+                    continue;
+                }
+
+                grokAdded = true;
+                CatalogItemViewModel[] grokChildren =
+                [
+                    new("cursor", "桌面端", enabled.Contains("cursor")),
+                    new("grok", "CLI 终端", enabled.Contains("grok"))
+                ];
+                yield return new CatalogItemViewModel("grok", "Grok Build", false, grokChildren);
+                continue;
+            }
+
+            if (geminiSet.Contains(item.Id))
+            {
+                if (geminiAdded)
+                {
+                    continue;
+                }
+
+                geminiAdded = true;
+                var children = ProbeCatalog.Overseas
+                    .Where(sub => geminiSet.Contains(sub.Id))
+                    .Select(sub => new CatalogItemViewModel(sub.Id, sub.Label, enabled.Contains(sub.Id)))
+                    .ToArray();
+                yield return new CatalogItemViewModel("gemini", "Gemini", false, children);
+                continue;
+            }
+
+            yield return new CatalogItemViewModel(item.Id, item.Label, enabled.Contains(item.Id));
+        }
+    }
+
+    private IEnumerable<CatalogItemViewModel> AllCatalogLeafItems()
+    {
+        foreach (var entry in CatalogItems)
+        {
+            if (entry.HasChildren)
+            {
+                foreach (var child in entry.Children)
+                {
+                    yield return child;
+                }
+            }
+            else
+            {
+                yield return entry;
+            }
+        }
+    }
+
     private void CatalogItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: CatalogItemViewModel item })
+        if (sender is not FrameworkElement { DataContext: CatalogItemViewModel item } row)
         {
             return;
         }
 
-        if (item.IsEnabled && CatalogItems.Count(entry => entry.IsEnabled) <= 1)
+        if (item.HasChildren)
         {
+            ToggleCatalogSubmenu(row, item);
+            e.Handled = true;
+            return;
+        }
+
+        var leaves = AllCatalogLeafItems().ToArray();
+        if (item.IsEnabled && leaves.Count(entry => entry.IsEnabled) <= 1)
+        {
+            e.Handled = true;
             return;
         }
 
         item.IsEnabled = !item.IsEnabled;
-        _settings.EnabledTargetIds = ProbeCatalog.Normalize(CatalogItems.Where(entry => entry.IsEnabled).Select(entry => entry.Id)).ToList();
+        _settings.EnabledTargetIds = ProbeCatalog.Normalize(leaves.Where(entry => entry.IsEnabled).Select(entry => entry.Id)).ToList();
         SettingsStore.Save(_settings);
         SyncLines();
         _ = RefreshAsync();
         e.Handled = true;
+    }
+
+    private void ToggleCatalogSubmenu(FrameworkElement row, CatalogItemViewModel item)
+    {
+        item.IsExpanded = !item.IsExpanded;
+        if (row.Parent is not StackPanel container)
+        {
+            return;
+        }
+
+        var submenuHost = container.FindName("SubmenuHost") as FrameworkElement
+                          ?? FindVisualChild<Grid>(container, "SubmenuHost");
+        var chevron = FindVisualChild<System.Windows.Shapes.Path>(row, "ChevronPath");
+        var chevronRotate = chevron?.RenderTransform as RotateTransform;
+        var submenuBorder = submenuHost is null ? null : FindVisualChild<Border>(submenuHost);
+        var submenuSlide = submenuBorder?.RenderTransform as TranslateTransform;
+
+        var targetHeight = item.Children.Count * 30d + 18d;
+        var animate = SystemParameters.ClientAreaAnimation;
+
+        if (item.IsExpanded)
+        {
+            if (chevronRotate is not null)
+            {
+                if (animate)
+                {
+                    Animate(chevronRotate, RotateTransform.AngleProperty, 90, 180);
+                }
+                else
+                {
+                    chevronRotate.Angle = 90;
+                }
+            }
+
+            if (submenuHost is not null)
+            {
+                submenuHost.Visibility = Visibility.Visible;
+                if (animate)
+                {
+                    if (submenuSlide is not null)
+                    {
+                        submenuSlide.Y = -6;
+                        Animate(submenuSlide, TranslateTransform.YProperty, 0, 210);
+                    }
+
+                    Animate(submenuHost, HeightProperty, targetHeight, 210);
+                    Animate(submenuHost, OpacityProperty, 1, 190);
+                }
+                else
+                {
+                    submenuHost.Height = targetHeight;
+                    submenuHost.Opacity = 1;
+                    if (submenuSlide is not null)
+                    {
+                        submenuSlide.Y = 0;
+                    }
+                }
+
+                Dispatcher.BeginInvoke(() => submenuHost.BringIntoView(), DispatcherPriority.Loaded);
+            }
+        }
+        else
+        {
+            if (chevronRotate is not null)
+            {
+                if (animate)
+                {
+                    Animate(chevronRotate, RotateTransform.AngleProperty, 0, 160);
+                }
+                else
+                {
+                    chevronRotate.Angle = 0;
+                }
+            }
+
+            if (submenuHost is not null)
+            {
+                if (animate)
+                {
+                    if (submenuSlide is not null)
+                    {
+                        Animate(submenuSlide, TranslateTransform.YProperty, -6, 150);
+                    }
+
+                    Animate(submenuHost, OpacityProperty, 0, 140);
+                    Animate(submenuHost, HeightProperty, 0, 165, () =>
+                    {
+                        if (!item.IsExpanded)
+                        {
+                            submenuHost.Visibility = Visibility.Collapsed;
+                        }
+                    });
+                }
+                else
+                {
+                    submenuHost.Height = 0;
+                    submenuHost.Opacity = 0;
+                    submenuHost.Visibility = Visibility.Collapsed;
+                }
+            }
+        }
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent, string? name = null) where T : FrameworkElement
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match && (name is null || string.Equals(match.Name, name, StringComparison.Ordinal)))
+            {
+                return match;
+            }
+
+            var nested = FindVisualChild<T>(child, name);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 
     private void SyncLines()
@@ -1678,7 +1979,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         try
         {
-            var screens = FormsScreen.AllScreens;
+            var screens = NativeMethods.AllScreens();
             if (screens.Length == 0)
             {
                 return;
@@ -1687,10 +1988,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var dpi = VisualTreeHelper.GetDpi(this);
             var scaleX = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
             var scaleY = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
-            var centerPixels = new DrawingPoint(
+            var screen = NativeMethods.ScreenFromPoint(
                 (int)Math.Round((Left + Width / 2) * scaleX),
                 (int)Math.Round((Top + Height / 2) * scaleY));
-            var screen = FormsScreen.FromPoint(centerPixels) ?? FormsScreen.PrimaryScreen ?? screens[0];
             var work = ScreenWorkingAreaInDip(screen);
             if (work.Width <= 1 || work.Height <= 1)
             {

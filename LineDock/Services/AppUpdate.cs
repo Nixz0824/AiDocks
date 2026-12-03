@@ -25,7 +25,7 @@ internal sealed record UpdateResult(UpdateKind Kind, Version Current, Version? L
 
 internal static class AppUpdate
 {
-    public const string AppId = "linedock";
+    public const string AppId = "LineDock";
     public const string Repo = "Nixz0824/AiDocks";
     public const string ExeName = "LineDock.exe";
 
@@ -46,11 +46,11 @@ internal static class AppUpdate
     public static async Task<UpdateResult> CheckAsync(CancellationToken cancellationToken)
     {
         var current = CurrentVersion;
+        var entries = await Task.WhenAll(Sources().Select(source => ReadAsync(source, cancellationToken)));
         Version? latest = null;
         string? url = null;
-        foreach (var source in Sources())
+        foreach (var doc in entries)
         {
-            var doc = await ReadAsync(source, cancellationToken);
             if (doc is null || !Version.TryParse(doc.Version, out var parsed))
             {
                 continue;
@@ -59,7 +59,7 @@ internal static class AppUpdate
             if (latest is null || parsed > latest)
             {
                 latest = parsed;
-                url = string.IsNullOrWhiteSpace(doc.Url) ? FallbackReleaseUrl() : doc.Url;
+                url = IsAllowedDownloadUrl(doc.Url) ? doc.Url : FallbackReleaseUrl();
             }
         }
 
@@ -75,16 +75,12 @@ internal static class AppUpdate
 
     public static void Open(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            url = FallbackReleaseUrl();
-        }
-
+        var target = IsAllowedDownloadUrl(url) ? url! : FallbackReleaseUrl();
         try
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = url,
+                FileName = target,
                 UseShellExecute = true
             });
         }
@@ -94,7 +90,41 @@ internal static class AppUpdate
         }
     }
 
+    internal static bool IsAllowedDownloadUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static string FallbackReleaseUrl() => $"https://github.com/{Repo}/releases/latest";
+
+    public static string BuildFeedbackUrl(string? diagnosticsSummary = null)
+    {
+        var title = $"[{ExeName.Replace(".exe", "", StringComparison.OrdinalIgnoreCase)} v{CurrentVersion}] 问题反馈";
+        var safeBody = CrashLog.Redact(diagnosticsSummary ?? "");
+        if (safeBody.Length > 1100)
+        {
+            safeBody = safeBody[..1100] + "\n…";
+        }
+
+        var body = string.IsNullOrWhiteSpace(safeBody)
+            ? $"### 遇到的问题\n（请简单描述你遇到的情况，例如哪个平台读不到额度或线路异常）\n\n### 环境信息\n- 版本：{ExeName} {CurrentVersion}\n- 系统：{Environment.OSVersion}"
+            : $"### 遇到的问题\n（请简单描述你遇到的情况）\n\n### 自动附带的脱敏环境信息（不含任何账号/密钥/IP）\n```text\n{safeBody}\n```";
+        return $"https://github.com/{Repo}/issues/new?title={Uri.EscapeDataString(title)}&body={Uri.EscapeDataString(body)}";
+    }
+
+    public static void OpenFeedback(string? diagnosticsSummary = null) =>
+        Open(BuildFeedbackUrl(diagnosticsSummary));
 
     private static IEnumerable<string> Sources()
     {
@@ -187,3 +217,4 @@ internal static class AppUpdate
         public string Url { get; set; } = "";
     }
 }
+

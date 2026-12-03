@@ -25,9 +25,9 @@
 | Gemini | `~/.gemini/oauth_creds.json` | Google 官方额度接口 |
 | OpenCode Go | 本机 `auth.json` / `OPENCODE_GO_API_KEY` | OpenCode 官方用量接口 |
 
-线路监测不使用这些 Token，只走本机代理探测公开站点。
+线路监测不使用这些 Token，只走本机代理探测公开站点；海外服务商的官方状态灯优先请求官方状态页，仅在官方接口不可达时才会按需回退到公开第三方状态聚合源（如 `modelstatus.ai`、`r.jina.ai`、`study8677.github.io/ai-status-hub`），且结果会做本地缓存。
 
-崩溃日志写在 `%APPDATA%\<程序名>\error.log`，写入前会去掉 `Bearer`、JWT、`sk-`、`client_secret` 等片段。线路历史不落盘出口 IP。
+崩溃日志写在 `%APPDATA%\<程序名>\error.log`（超过 2 MB 自动轮转），写入前会去掉 `Bearer`、JWT、`sk-`、`client_secret` 等片段。线路历史不落盘出口 IP。Cursor 锁库时的临时副本会在读取后立即删除。
 
 ## Gemini 续期（可选）
 

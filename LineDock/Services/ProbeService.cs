@@ -9,9 +9,15 @@ namespace LineDock.Services;
 internal sealed class ProbeService : IDisposable
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(2800);
+    private static readonly string UserAgent = $"LineDock/{AppUpdate.CurrentVersion}";
     private readonly HttpClient _http;
     private readonly HttpClient _directHttp;
     private readonly OfficialStatusClient _official;
+    private readonly object _discoveredGate = new();
+    private string? _discoveredProxyKey;
+    private HttpClient? _discoveredHttp;
+    private readonly object _traceGate = new();
+    private (long Until, string PathKey, string? Ip, string? Loc)? _cachedTrace;
     private int _demoTick;
 
     public event Action<IReadOnlyDictionary<string, OfficialStatus>>? OfficialReady;
@@ -30,14 +36,15 @@ internal sealed class ProbeService : IDisposable
         _directHttp = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false,
-            ConnectTimeout = TimeSpan.FromMilliseconds(1800),
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            ConnectTimeout = ProbeTimeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         })
         {
-            Timeout = TimeSpan.FromMilliseconds(1800)
+            Timeout = ProbeTimeout
         };
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "LineDock/0.1");
-        _directHttp.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "LineDock/0.1");
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
+        _directHttp.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
         _official = new OfficialStatusClient();
     }
 
@@ -49,56 +56,48 @@ internal sealed class ProbeService : IDisposable
         }
 
         var client = ClientDetector.Detect();
-        var routed = ResolveHttp(client, out var ownsRouted);
-        try
+        var routed = ResolveHttp(client);
+        var ai = ProbeCatalog.Selected(enabledIds).ToArray();
+        var targets = ai.Append(ProbeCatalog.Mainland).ToArray();
+        var tasks = targets.Select(target =>
+            ProbeTargetAsync(target, target.Overseas ? routed : _directHttp, cancellationToken)).ToList();
+        var traceKey = $"{client.TunnelUp}|{client.SystemProxy}|{client.ProxyServer}|{client.DiscoveredProxy}";
+        var traceTask = ReadTraceAsync(routed, traceKey, cancellationToken);
+        var officialTask = _official.ReadAsync(ai, false, cancellationToken);
+        var directTask = client.TunnelUp
+            ? Task.FromResult<bool?>(null)
+            : ProbeDirectCloudflareAsync(cancellationToken);
+
+        await Task.WhenAll(tasks);
+        var endpoints = new List<EndpointResult>(tasks.Count);
+        foreach (var task in tasks)
         {
-            var ai = ProbeCatalog.Selected(enabledIds).ToArray();
-            var targets = ai.Append(ProbeCatalog.Mainland).ToArray();
-            var tasks = targets.Select(target => ProbeTargetAsync(target, routed, cancellationToken)).ToList();
-            var traceTask = ReadTraceAsync(routed, cancellationToken);
-            var officialTask = _official.ReadAsync(ai, false, cancellationToken);
-            var directTask = client.TunnelUp
-                ? Task.FromResult<bool?>(null)
-                : ProbeDirectCloudflareAsync(cancellationToken);
-
-            await Task.WhenAll(tasks);
-            var endpoints = new List<EndpointResult>(tasks.Count);
-            foreach (var task in tasks)
-            {
-                endpoints.Add(await task);
-            }
-
-            var (ip, loc) = await traceTask;
-            var direct = await directTask;
-            IReadOnlyDictionary<string, OfficialStatus> official;
-            if (officialTask.IsCompleted)
-            {
-                official = await officialTask;
-            }
-            else
-            {
-                official = _official.Peek(ai);
-                _ = CompleteOfficialAsync(officialTask);
-            }
-
-            return new ProbeSnapshot
-            {
-                At = DateTimeOffset.Now,
-                Client = client,
-                Endpoints = endpoints,
-                PublicIp = ip,
-                Location = loc,
-                DirectOverseasOk = direct,
-                Official = official
-            };
+            endpoints.Add(await task);
         }
-        finally
+
+        var (ip, loc) = await traceTask;
+        var direct = await directTask;
+        IReadOnlyDictionary<string, OfficialStatus> official;
+        if (officialTask.IsCompleted)
         {
-            if (ownsRouted)
-            {
-                routed.Dispose();
-            }
+            official = await officialTask;
         }
+        else
+        {
+            official = _official.Peek(ai);
+            _ = CompleteOfficialAsync(officialTask);
+        }
+
+        return new ProbeSnapshot
+        {
+            At = DateTimeOffset.Now,
+            Client = client,
+            Endpoints = endpoints,
+            PublicIp = ip,
+            Location = loc,
+            DirectOverseasOk = direct,
+            Official = official
+        };
     }
 
     internal ProbeSnapshot Demo(IReadOnlyList<string> enabledIds)
@@ -160,27 +159,38 @@ internal sealed class ProbeService : IDisposable
         }
     }
 
-    private HttpClient ResolveHttp(ClientPresence client, out bool owns)
+    private HttpClient ResolveHttp(ClientPresence client)
     {
-        owns = false;
         if (client.TunnelUp || client.SystemProxy || string.IsNullOrWhiteSpace(client.DiscoveredProxy))
         {
             return _http;
         }
 
-        owns = true;
         var scheme = client.DiscoveredSocks ? "socks5" : "http";
-        var handler = new SocketsHttpHandler
+        var key = $"{scheme}://{client.DiscoveredProxy}";
+        lock (_discoveredGate)
         {
-            Proxy = new WebProxy($"{scheme}://{client.DiscoveredProxy}"),
-            UseProxy = true,
-            AutomaticDecompression = System.Net.DecompressionMethods.All,
-            ConnectTimeout = ProbeTimeout,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
-        };
-        var http = new HttpClient(handler) { Timeout = ProbeTimeout };
-        http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "LineDock/0.1");
-        return http;
+            if (_discoveredHttp is not null && string.Equals(_discoveredProxyKey, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return _discoveredHttp;
+            }
+
+            var old = _discoveredHttp;
+            var handler = new SocketsHttpHandler
+            {
+                Proxy = new WebProxy(key),
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All,
+                ConnectTimeout = ProbeTimeout,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            };
+            var http = new HttpClient(handler) { Timeout = ProbeTimeout };
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
+            _discoveredProxyKey = key;
+            _discoveredHttp = http;
+            old?.Dispose();
+            return http;
+        }
     }
 
     private async Task<EndpointResult> ProbeTargetAsync(ProbeTarget target, HttpClient http, CancellationToken cancellationToken)
@@ -223,23 +233,47 @@ internal sealed class ProbeService : IDisposable
         }
     }
 
-    private async Task<(string? ip, string? loc)> ReadTraceAsync(HttpClient http, CancellationToken cancellationToken)
+    private async Task<(string? ip, string? loc)> ReadTraceAsync(HttpClient http, string pathKey, CancellationToken cancellationToken)
     {
-        try
+        foreach (var url in new[] { "https://www.cloudflare.com/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace" })
         {
-            using var response = await http.GetAsync("https://www.cloudflare.com/cdn-cgi/trace", cancellationToken);
-            if (!response.IsSuccessStatusCode)
+            try
             {
-                return (null, null);
-            }
+                using var response = await http.GetAsync(url, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    continue;
+                }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            return LineScoring.ParseCloudflareTrace(body);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                var parsed = LineScoring.ParseCloudflareTrace(body);
+                if (!string.IsNullOrWhiteSpace(parsed.loc) || !string.IsNullOrWhiteSpace(parsed.ip))
+                {
+                    lock (_traceGate)
+                    {
+                        _cachedTrace = (Environment.TickCount64 + 180_000, pathKey, parsed.ip, parsed.loc);
+                    }
+
+                    return parsed;
+                }
+            }
+            catch
+            {
+                // Try fallback trace endpoint.
+            }
         }
-        catch
+
+        lock (_traceGate)
         {
-            return (null, null);
+            if (_cachedTrace is { } cached &&
+                Environment.TickCount64 < cached.Until &&
+                string.Equals(cached.PathKey, pathKey, StringComparison.Ordinal))
+            {
+                return (cached.Ip, cached.Loc);
+            }
         }
+
+        return (null, null);
     }
 
     private async Task<bool?> ProbeDirectCloudflareAsync(CancellationToken cancellationToken)
@@ -252,7 +286,9 @@ internal sealed class ProbeService : IDisposable
                 return true;
             }
 
-            var http = await HttpAsync(_directHttp, "https://1.1.1.1/", cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(1800));
+            var http = await HttpAsync(_directHttp, "https://1.1.1.1/", timeout.Token);
             return http.ok;
         }
         catch
@@ -298,6 +334,13 @@ internal sealed class ProbeService : IDisposable
     {
         _http.Dispose();
         _directHttp.Dispose();
+        lock (_discoveredGate)
+        {
+            _discoveredHttp?.Dispose();
+            _discoveredHttp = null;
+            _discoveredProxyKey = null;
+        }
+
         _official.Dispose();
     }
 }

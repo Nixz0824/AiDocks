@@ -43,36 +43,161 @@
             </Setter>
         </Style>
 
+        <Style x:Key="PickerActionRow" TargetType="Border">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#14FFFFFF" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <DataTemplate x:Key="CatalogTemplate">
-            <Border Height="36"
-                    Background="Transparent"
-                    CornerRadius="8"
-                    Cursor="Hand"
-                    MouseLeftButtonUp="CatalogItem_MouseLeftButtonUp">
-                <Grid Margin="8,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="22" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="18" />
-                    </Grid.ColumnDefinitions>
-                    <controls:BrandIcon Width="16"
-                                        Height="16"
-                                        HorizontalAlignment="Left"
-                                        VerticalAlignment="Center"
-                                        Brand="{Binding Id}" />
-                    <TextBlock Grid.Column="1"
-                               VerticalAlignment="Center"
-                               FontSize="12"
-                               Foreground="#FFF1F1F2"
-                               Text="{Binding DisplayName}" />
-                    <TextBlock Grid.Column="2"
-                               VerticalAlignment="Center"
-                               HorizontalAlignment="Center"
-                               FontSize="12"
-                               Foreground="#FF20E3A2"
-                               Text="{Binding CheckText}" />
+            <StackPanel>
+                <Border x:Name="RowBorder"
+                        Height="36"
+                        CornerRadius="8"
+                        Cursor="Hand"
+                        MouseLeftButtonUp="CatalogItem_MouseLeftButtonUp">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#14FFFFFF" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <Grid Margin="8,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <controls:BrandIcon Width="16"
+                                            Height="16"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center"
+                                            Brand="{Binding Id}" />
+                        <TextBlock Grid.Column="1"
+                                   VerticalAlignment="Center"
+                                   FontSize="12"
+                                   Foreground="#FFF1F1F2"
+                                   Text="{Binding DisplayName}" />
+                        <TextBlock Grid.Column="2"
+                                   Width="18"
+                                   VerticalAlignment="Center"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   FontSize="12"
+                                   Foreground="#FF20E3A2"
+                                   Text="{Binding CheckText}"
+                                   Visibility="{Binding IsLeaf, Converter={StaticResource BoolVis}}" />
+                        <StackPanel Grid.Column="2"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Visibility="{Binding HasChildren, Converter={StaticResource BoolVis}}">
+                            <TextBlock Margin="0,0,5,0"
+                                       VerticalAlignment="Center"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#FF20E3A2"
+                                       Text="{Binding GroupBadgeText}" />
+                            <Path x:Name="ChevronPath"
+                                  Width="6"
+                                  Height="10"
+                                  VerticalAlignment="Center"
+                                  RenderTransformOrigin="0.5,0.5"
+                                  Data="M 1,1 L 5,5 L 1,9"
+                                  Stroke="#FF9A9AA0"
+                                  StrokeThickness="1.4"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round">
+                                <Path.RenderTransform>
+                                    <RotateTransform x:Name="ChevronRotate" Angle="0" />
+                                </Path.RenderTransform>
+                            </Path>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Grid x:Name="SubmenuHost"
+                      Height="0"
+                      Opacity="0"
+                      ClipToBounds="True"
+                      Visibility="Collapsed">
+                    <Border Margin="8,2,2,6"
+                            Padding="0,4,4,4"
+                            Background="#0DFFFFFF"
+                            BorderBrush="#228AB4F8"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="SubmenuSlide" Y="-6" />
+                        </Border.RenderTransform>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="2"
+                                    Margin="3,4,0,4"
+                                    HorizontalAlignment="Left"
+                                    CornerRadius="1"
+                                    Background="#888AB4F8" />
+                            <ItemsControl Grid.Column="1" ItemsSource="{Binding Children}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Height="30"
+                                                CornerRadius="7"
+                                                Cursor="Hand"
+                                                MouseLeftButtonUp="CatalogItem_MouseLeftButtonUp">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent" />
+                                                    <Style.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter Property="Background" Value="#18FFFFFF" />
+                                                        </Trigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <Grid Margin="6,0,6,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="18" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="16" />
+                                                </Grid.ColumnDefinitions>
+                                                <controls:BrandIcon Width="13"
+                                                                    Height="13"
+                                                                    HorizontalAlignment="Left"
+                                                                    VerticalAlignment="Center"
+                                                                    Brand="{Binding Id}" />
+                                                <TextBlock Grid.Column="1"
+                                                           VerticalAlignment="Center"
+                                                           FontSize="11.5"
+                                                           Foreground="#FFE5E5EA"
+                                                           Text="{Binding DisplayName}" />
+                                                <TextBlock Grid.Column="2"
+                                                           VerticalAlignment="Center"
+                                                           HorizontalAlignment="Center"
+                                                           FontSize="11.5"
+                                                           Foreground="#FF20E3A2"
+                                                           Text="{Binding CheckText}" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
+                    </Border>
                 </Grid>
-            </Border>
+            </StackPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="LineTemplate">
@@ -263,7 +388,7 @@
 
         <Grid x:Name="PickerSurface"
               Width="194"
-              Height="317"
+              Height="373"
               Canvas.Left="0"
               Canvas.Top="10"
               Opacity="0"
@@ -277,16 +402,13 @@
             </Grid.RenderTransform>
             <Border x:Name="PickerCard"
                     Width="176"
-                    Height="317"
+                    Height="373"
                     HorizontalAlignment="Left"
                     Padding="12,8,12,8"
                     Background="#FF0A0A0B"
                     CornerRadius="20">
                 <StackPanel>
-                    <Border Height="28"
-                            Background="Transparent"
-                            CornerRadius="8"
-                            Cursor="Hand"
+                    <Border Style="{StaticResource PickerActionRow}"
                             MouseLeftButtonUp="StartupItem_MouseLeftButtonUp">
                         <Grid Margin="8,0">
                             <Grid.ColumnDefinitions>
@@ -306,10 +428,7 @@
                                        Text="" />
                         </Grid>
                     </Border>
-                    <Border Height="28"
-                            Background="Transparent"
-                            CornerRadius="8"
-                            Cursor="Hand"
+                    <Border Style="{StaticResource PickerActionRow}"
                             MouseLeftButtonUp="IntervalItem_MouseLeftButtonUp">
                         <Grid Margin="8,0">
                             <TextBlock VerticalAlignment="Center"
@@ -318,17 +437,46 @@
                                        Text="{Binding IntervalLabel}" />
                         </Grid>
                     </Border>
-                    <Border Height="28"
-                            Background="Transparent"
-                            CornerRadius="8"
-                            Cursor="Hand"
+                    <Border Style="{StaticResource PickerActionRow}"
+                            MouseLeftButtonUp="RefreshItem_MouseLeftButtonUp">
+                        <Grid Margin="8,0">
+                            <TextBlock x:Name="RefreshLabel"
+                                       VerticalAlignment="Center"
+                                       FontSize="12"
+                                       Foreground="#FFF1F1F2"
+                                       Text="立即刷新" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource PickerActionRow}"
                             MouseLeftButtonUp="UpdateItem_MouseLeftButtonUp">
                         <Grid Margin="8,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
                             <TextBlock x:Name="UpdateLabel"
                                        VerticalAlignment="Center"
                                        FontSize="12"
                                        Foreground="#FFF1F1F2"
                                        Text="检查更新" />
+                            <Ellipse x:Name="MenuUpdateDot"
+                                     Grid.Column="1"
+                                     Width="6"
+                                     Height="6"
+                                     Margin="6,0,4,0"
+                                     VerticalAlignment="Center"
+                                     Fill="#FFFF453A"
+                                     Visibility="Collapsed" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource PickerActionRow}"
+                            MouseLeftButtonUp="FeedbackItem_MouseLeftButtonUp">
+                        <Grid Margin="8,0">
+                            <TextBlock x:Name="FeedbackLabel"
+                                       VerticalAlignment="Center"
+                                       FontSize="12"
+                                       Foreground="#FFF1F1F2"
+                                       Text="问题反馈" />
                         </Grid>
                     </Border>
                     <Border Width="136"
@@ -444,11 +592,21 @@
                     <Border.RenderTransform>
                         <ScaleTransform x:Name="PlusScale" ScaleX="1" ScaleY="1" />
                     </Border.RenderTransform>
-                    <Path Width="12"
-                          Height="12"
-                          Stretch="Uniform"
-                          Fill="#FFF2F2F3"
-                          Data="F1 M5.1,0.6 L6.9,0.6 L6.9,5.1 L11.4,5.1 L11.4,6.9 L6.9,6.9 L6.9,11.4 L5.1,11.4 L5.1,6.9 L0.6,6.9 L0.6,5.1 L5.1,5.1 Z" />
+                    <Grid>
+                        <Path Width="12"
+                              Height="12"
+                              Stretch="Uniform"
+                              Fill="#FFF2F2F3"
+                              Data="F1 M5.1,0.6 L6.9,0.6 L6.9,5.1 L11.4,5.1 L11.4,6.9 L6.9,6.9 L6.9,11.4 L5.1,11.4 L5.1,6.9 L0.6,6.9 L0.6,5.1 L5.1,5.1 Z" />
+                        <Ellipse x:Name="PlusUpdateDot"
+                                 Width="6"
+                                 Height="6"
+                                 HorizontalAlignment="Right"
+                                 VerticalAlignment="Top"
+                                 Margin="0,5,5,0"
+                                 Fill="#FFFF453A"
+                                 Visibility="Collapsed" />
+                    </Grid>
                 </Border>
             </Border>
 

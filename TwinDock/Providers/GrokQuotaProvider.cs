@@ -49,7 +49,7 @@ public sealed class GrokQuotaProvider(HttpClient httpClient) : IQuotaProvider
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.TryAddWithoutValidation("x-xai-token-auth", "xai-grok-cli");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.UserAgent.ParseAdd("TwinDock/0.3");
+        request.Headers.UserAgent.ParseAdd($"TwinDock/{Services.AppUpdate.CurrentVersion}");
 
         try
         {

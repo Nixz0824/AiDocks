@@ -5,23 +5,38 @@ namespace QuotaDock.Services;
 
 internal static class CrashLog
 {
-    public static void Write(Exception exception)
+    private const long MaxBytes = 2 * 1024 * 1024;
+    private static readonly object WriteGate = new();
+
+    private static string DirectoryPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "QuotaDock");
+
+    public static void WriteLine(string message)
     {
         try
         {
-            var directory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "QuotaDock");
-            Directory.CreateDirectory(directory);
-            File.AppendAllText(
-                Path.Combine(directory, "error.log"),
-                $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} {Redact(exception.ToString())}{Environment.NewLine}");
+            lock (WriteGate)
+            {
+                Directory.CreateDirectory(DirectoryPath);
+                var logPath = Path.Combine(DirectoryPath, "error.log");
+                if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxBytes)
+                {
+                    File.Move(logPath, logPath + ".old", true);
+                }
+
+                File.AppendAllText(
+                    logPath,
+                    $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} {Redact(message)}{Environment.NewLine}");
+            }
         }
         catch
         {
             // Logging must never throw.
         }
     }
+
+    public static void Write(Exception exception) => WriteLine(exception.ToString());
 
     internal static string Redact(string text)
     {

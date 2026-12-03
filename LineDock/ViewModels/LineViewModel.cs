@@ -29,17 +29,35 @@ public sealed class EndpointRow
 public sealed class CatalogItemViewModel : INotifyPropertyChanged
 {
     private bool _isEnabled;
+    private bool _isExpanded;
 
-    public CatalogItemViewModel(string id, string displayName, bool enabled)
+    public CatalogItemViewModel(string id, string displayName, bool enabled, IEnumerable<CatalogItemViewModel>? children = null)
     {
         Id = id;
         DisplayName = displayName;
         _isEnabled = enabled;
+        Children = [];
+        if (children is not null)
+        {
+            foreach (var child in children)
+            {
+                child.Parent = this;
+                Children.Add(child);
+            }
+        }
     }
 
     public string Id { get; }
     public string DisplayName { get; }
-    public string CheckText => _isEnabled ? "✓" : "";
+    public ObservableCollection<CatalogItemViewModel> Children { get; }
+    public CatalogItemViewModel? Parent { get; private set; }
+    public bool HasChildren => Children.Count > 0;
+    public bool IsLeaf => Children.Count == 0;
+
+    public int EnabledChildCount => Children.Count(child => child.IsEnabled);
+    public string GroupBadgeText => HasChildren && EnabledChildCount > 0 ? $"{EnabledChildCount}/{Children.Count}" : "";
+    public string CheckText => IsLeaf && _isEnabled ? "✓" : "";
+
     public bool IsEnabled
     {
         get => _isEnabled;
@@ -53,7 +71,29 @@ public sealed class CatalogItemViewModel : INotifyPropertyChanged
             _isEnabled = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(CheckText));
+            Parent?.NotifyChildrenChanged();
         }
+    }
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value)
+            {
+                return;
+            }
+
+            _isExpanded = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public void NotifyChildrenChanged()
+    {
+        OnPropertyChanged(nameof(EnabledChildCount));
+        OnPropertyChanged(nameof(GroupBadgeText));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -155,7 +195,7 @@ public sealed class LineViewModel : INotifyPropertyChanged
         Health = LineScoring.RingPercent(status, latency);
         IsReady = status is not LineStatus.Probing;
         AccentBrush = BrushFor(status);
-        Subtitle = BuildSubtitle(snapshot, status);
+        Subtitle = BuildSubtitle(snapshot, status, Target.Overseas);
         OfficialText = official.Label;
         OfficialBrush = official.Level switch
         {
@@ -189,30 +229,35 @@ public sealed class LineViewModel : INotifyPropertyChanged
         RaiseAll();
     }
 
-    private static string BuildSubtitle(ProbeSnapshot snapshot, LineStatus status)
+    private static string BuildSubtitle(ProbeSnapshot snapshot, LineStatus status, bool overseasTarget)
     {
-        var name = snapshot.Client.DisplayName;
-        if (status is LineStatus.DirectBlocked)
-        {
-            return "未开代理";
-        }
-
         if (status is LineStatus.Offline)
         {
             return "网络离线";
         }
 
+        if (status is LineStatus.DirectBlocked)
+        {
+            return "未开代理";
+        }
+
         if (status is LineStatus.ClientIdle)
         {
-            return $"{name} · 未生效";
+            return "代理未生效";
+        }
+
+        var location = LineCopy.LocationName(snapshot.Location);
+        if (!overseasTarget)
+        {
+            return "直连已通";
         }
 
         if (snapshot.Client.AnyClient)
         {
-            return $"{name} · 已生效";
+            return string.IsNullOrWhiteSpace(location) ? "代理已连接" : $"代理已连接 · {location}";
         }
 
-        return name;
+        return string.IsNullOrWhiteSpace(location) ? "直连已通" : $"直连已通 · {location}";
     }
 
     private static string BuildVerdict(LineStatus status, OfficialStatus official)

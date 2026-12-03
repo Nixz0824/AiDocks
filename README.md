@@ -6,9 +6,9 @@ Windows 屏幕边缘的 AI 监测黑舌。没有托盘，不进 Alt+Tab，闲时
 
 | 我想要 | 点这里下载 | 大小 |
 | --- | --- | --- |
-| **额度 + 线路**（推荐，一个顶两个） | **[⬇️ TwinDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/TwinDock.exe)** | ~166 MB |
-| 只看剩余额度 | [⬇️ QuotaDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/QuotaDock.exe) | ~166 MB |
-| 只看线路稳不稳 | [⬇️ LineDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/LineDock.exe) | ~166 MB |
+| **额度 + 线路**（推荐，一个顶两个） | **[⬇️ TwinDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/TwinDock.exe)** | ~62 MB |
+| 只看剩余额度 | [⬇️ QuotaDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/QuotaDock.exe) | ~62 MB |
+| 只看线路稳不稳 | [⬇️ LineDock.exe](https://github.com/Nixz0824/AiDocks/releases/latest/download/LineDock.exe) | ~62 MB |
 
 **不知道选哪个就下 TwinDock**：额度环和线路监测都在里面，一个顶两个。
 
@@ -51,10 +51,9 @@ Windows 屏幕边缘的 AI 监测黑舌。没有托盘，不进 Alt+Tab，闲时
 目前可读：
 
 - **Codex**：本机 Codex / ChatGPT 登录（同一套额度，加号里只显示 Codex）
-- **Grok**：`grok login` 后的本机凭据
+- **Grok Build**：点击加号里的 Grok Build 展开次级菜单，可独立勾选 **桌面端**（原 Cursor）与 **CLI 终端**（`grok login`）
 - **Claude**：Claude Code / Claude Desktop
-- **Cursor**：Cursor 桌面应用登录
-- **Gemini**：Gemini CLI / Google 登录
+- **Gemini**：点击加号里的 Gemini 展开次级菜单，可独立勾选 **Antigravity**（反重力）、**Gemini CLI**（按 Pro / Flash 模型分组显示限额）与 **AI Studio**
 - **OpenCode Go**：`opencode auth login` 或本机 API Key
 - **Kimi / WorkBuddy / GLM / Qoder / Trae / MiniMax**：每个品牌在加号里只有一项；国内版与国际版是同一条接口的不同 host，程序按顺序自动探测，不用自己选区域。只读本机已登录的桌面端 / CLI 或 API Key。
 
@@ -69,7 +68,7 @@ Windows 屏幕边缘的 AI 监测黑舌。没有托盘，不进 Alt+Tab，闲时
 | GLM | GLM Coding Plan 的 API Key（`BIGMODEL_API_KEY` / `ZAI_API_KEY`） | `/api/monitor/usage/quota/limit` | `limits[].nextResetTime` |
 | Qoder | Qoder 桌面端已登录，或 `QODER_PAT` | `/api/v2/quota/usage` | `expiresAt`（套餐到期时间；Qoder 没有滚动窗口） |
 | Trae | Trae 桌面端已登录，或 `TRAE_TOKEN` | `/trae/api/v2/pay/ide_user_ent_usage` | `entitlement_base_info.end_time` |
-| MiniMax | `MINIMAX_API_KEY` | `/v1/token_plan/remains` | `end_time`（5 小时）、`weekly_end_time`（周） |
+| MiniMax | `MINIMAX_API_KEY`（M Plan / 旧版 Token Plan） | `/v1/token_plan/remains` | `end_time`（5 小时）、`weekly_end_time`（周） |
 
 超过 24 小时的重置时间显示成「周几 时:分」，超过一周的显示成「月-日 时:分」；接口本身不给重置时间的行显示「重置时间未知」。
 
@@ -96,7 +95,7 @@ Windows 屏幕边缘的 AI 监测黑舌。没有托盘，不进 Alt+Tab，闲时
 1. 在上面那张下载表里点一个 exe（不知道选哪个就用 `TwinDock.exe`）。绿色单文件，双击就能开，不用装 .NET。
 2. 贴在屏幕左或右边缘；拖黑舌可以换边、换显示器。
 3. 指针靠近展开圆环；悬停或单击看详情；移开会收回。
-4. 顶部 `+`：勾选服务商、开机启动、检查更新。底部 `×` 退出。
+4. 顶部 `+`：勾选服务商、开机启动、立即刷新、检查更新、问题反馈。底部 `×` 退出。
 5. 第一次可能被 SmartScreen 拦截，选「仍要运行」。再开一次会关掉旧实例，只留最新这一份。
 
 三条线可以同时开，叠在一起时把黑舌上下拖开即可。

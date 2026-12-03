@@ -65,6 +65,99 @@ internal static class NativeMethods
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
 
+    public readonly record struct PixelRect(int Left, int Top, int Right, int Bottom)
+    {
+        public int Width => Right - Left;
+        public int Height => Bottom - Top;
+    }
+
+    public readonly record struct DisplayScreen(PixelRect WorkingArea, bool IsPrimary);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectL
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfoStruct
+    {
+        public int Size;
+        public RectL Monitor;
+        public RectL Work;
+        public uint Flags;
+    }
+
+    private delegate bool MonitorEnumProc(nint monitor, nint hdc, nint rect, nint data);
+
+    private const uint MonitorDefaultToNearest = 2;
+    private const uint MonitorInfoPrimary = 1;
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromPoint(PointL point, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoStruct info);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(nint hdc, nint clip, MonitorEnumProc callback, nint data);
+
+    public static DisplayScreen[] AllScreens()
+    {
+        var list = new List<DisplayScreen>();
+        EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
+        {
+            if (TryReadMonitor(monitor, out var screen))
+            {
+                list.Add(screen);
+            }
+
+            return true;
+        }, 0);
+        return list.ToArray();
+    }
+
+    public static DisplayScreen PrimaryScreen()
+    {
+        var all = AllScreens();
+        var primary = all.FirstOrDefault(screen => screen.IsPrimary);
+        if (primary.WorkingArea.Width > 0 && primary.WorkingArea.Height > 0)
+        {
+            return primary;
+        }
+
+        return all.Length > 0 ? all[0] : ScreenFromPoint(0, 0);
+    }
+
+    public static DisplayScreen ScreenFromPoint(int x, int y)
+    {
+        var handle = MonitorFromPoint(new PointL { X = x, Y = y }, MonitorDefaultToNearest);
+        if (handle != 0 && TryReadMonitor(handle, out var screen))
+        {
+            return screen;
+        }
+
+        return new DisplayScreen(new PixelRect(0, 0, 1920, 1080), true);
+    }
+
+    private static bool TryReadMonitor(nint monitor, out DisplayScreen screen)
+    {
+        var info = new MonitorInfoStruct { Size = Marshal.SizeOf<MonitorInfoStruct>() };
+        if (!GetMonitorInfoW(monitor, ref info))
+        {
+            screen = default;
+            return false;
+        }
+
+        screen = new DisplayScreen(
+            new PixelRect(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom),
+            (info.Flags & MonitorInfoPrimary) != 0);
+        return true;
+    }
+
     public static void RefreshLayeredWindow(Window window)
     {
         var handle = new WindowInteropHelper(window).Handle;

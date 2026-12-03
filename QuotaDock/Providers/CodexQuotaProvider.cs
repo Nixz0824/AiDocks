@@ -125,6 +125,13 @@ public sealed class CodexQuotaProvider(HttpClient httpClient) : IQuotaProvider
             var result = new List<QuotaWindow>(2);
             AddWindow(rateLimit, "primary_window", "5 小时限额", result);
             AddWindow(rateLimit, "secondary_window", "周限额", result);
+            if (result.Count == 0 &&
+                (rateLimit.TryGetProperty("primary_window", out _) || rateLimit.TryGetProperty("secondary_window", out _)))
+            {
+                // OpenAI returns null windows when no request has been made in the current cycle yet.
+                result.Add(new QuotaWindow("当前周期", 0, null, TimeSpan.FromHours(5)));
+            }
+
             return result;
         }
         catch (JsonException)

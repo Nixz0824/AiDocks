@@ -103,7 +103,7 @@ public sealed class ProviderViewModel : INotifyPropertyChanged
         ProviderState.AuthenticationRequired => _snapshot.StatusMessage ?? "登录已失效",
         ProviderState.Unavailable => _snapshot.StatusMessage ?? "暂时无法读取额度",
         ProviderState.Stale => _snapshot.StatusMessage ?? "显示上次有效数据",
-        _ => $"更新于 {DateTime.Now.ToString("HH:mm", CultureInfo.CurrentCulture)}"
+        _ => $"更新于 {_snapshot.UpdatedAt.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture)}"
     };
     public ObservableCollection<QuotaWindowViewModel> Windows { get; }
     public bool ShowLine => ProbeCatalog.Find(Id) is not null;
@@ -147,7 +147,7 @@ public sealed class ProviderViewModel : INotifyPropertyChanged
         snapshot.Official.TryGetValue(Id, out var official);
         official ??= new OfficialStatus { TargetId = Id, Level = OfficialLevel.Unknown, Label = "官方未知" };
         LineAccentBrush = BrushFor(status);
-        LineSubtitle = BuildLineSubtitle(snapshot, status);
+        LineSubtitle = BuildLineSubtitle(snapshot, status, mine?.Overseas != false);
         OfficialBrush = official.Level switch
         {
             OfficialLevel.Ok => Healthy,
@@ -193,30 +193,35 @@ public sealed class ProviderViewModel : INotifyPropertyChanged
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
-    private static string BuildLineSubtitle(ProbeSnapshot snapshot, LineStatus status)
+    private static string BuildLineSubtitle(ProbeSnapshot snapshot, LineStatus status, bool overseasTarget)
     {
-        var name = snapshot.Client.DisplayName;
-        if (status is LineStatus.DirectBlocked)
-        {
-            return "未开代理";
-        }
-
         if (status is LineStatus.Offline)
         {
             return "网络离线";
         }
 
+        if (status is LineStatus.DirectBlocked)
+        {
+            return "未开代理";
+        }
+
         if (status is LineStatus.ClientIdle)
         {
-            return $"{name} · 未生效";
+            return "代理未生效";
+        }
+
+        var location = LineCopy.LocationName(snapshot.Location);
+        if (!overseasTarget)
+        {
+            return "直连已通";
         }
 
         if (snapshot.Client.AnyClient)
         {
-            return $"{name} · 已生效";
+            return string.IsNullOrWhiteSpace(location) ? "代理已连接" : $"代理已连接 · {location}";
         }
 
-        return name;
+        return string.IsNullOrWhiteSpace(location) ? "直连已通" : $"直连已通 · {location}";
     }
 
     private static Brush BrushForLoss(double percent) =>
@@ -242,16 +247,30 @@ public sealed class ProviderViewModel : INotifyPropertyChanged
 public sealed class CatalogItemViewModel : INotifyPropertyChanged
 {
     private bool _isEnabled;
+    private bool _isExpanded;
 
-    public CatalogItemViewModel(string id, string displayName, bool isEnabled)
+    public CatalogItemViewModel(string id, string displayName, bool isEnabled, IEnumerable<CatalogItemViewModel>? children = null)
     {
         Id = id;
         DisplayName = displayName;
         _isEnabled = isEnabled;
+        Children = [];
+        if (children is not null)
+        {
+            foreach (var child in children)
+            {
+                child.Parent = this;
+                Children.Add(child);
+            }
+        }
     }
 
     public string Id { get; }
     public string DisplayName { get; }
+    public ObservableCollection<CatalogItemViewModel> Children { get; }
+    public CatalogItemViewModel? Parent { get; private set; }
+    public bool HasChildren => Children.Count > 0;
+    public bool IsLeaf => Children.Count == 0;
 
     public bool IsEnabled
     {
@@ -266,10 +285,34 @@ public sealed class CatalogItemViewModel : INotifyPropertyChanged
             _isEnabled = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(CheckText));
+            Parent?.NotifyChildrenChanged();
         }
     }
 
-    public string CheckText => IsEnabled ? "✓" : string.Empty;
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value)
+            {
+                return;
+            }
+
+            _isExpanded = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public int EnabledChildCount => Children.Count(child => child.IsEnabled);
+    public string GroupBadgeText => HasChildren && EnabledChildCount > 0 ? $"{EnabledChildCount}/{Children.Count}" : string.Empty;
+    public string CheckText => IsLeaf && IsEnabled ? "✓" : string.Empty;
+
+    public void NotifyChildrenChanged()
+    {
+        OnPropertyChanged(nameof(EnabledChildCount));
+        OnPropertyChanged(nameof(GroupBadgeText));
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

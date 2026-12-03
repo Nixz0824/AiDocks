@@ -7,8 +7,12 @@ namespace LineDock.Services;
 internal sealed class HistoryStore
 {
     private const int Limit = 180;
+    private static readonly TimeSpan DefaultSaveInterval = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
+    private readonly object _saveGate = new();
     private readonly List<ProbeSnapshot> _items = [];
+    private long _lastSavedTick;
+    private int _saveScheduled;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -68,6 +72,34 @@ internal sealed class HistoryStore
         }
     }
 
+    public void ScheduleSave(TimeSpan? minInterval = null)
+    {
+        var intervalMs = (long)(minInterval ?? DefaultSaveInterval).TotalMilliseconds;
+        var now = Environment.TickCount64;
+        var last = Volatile.Read(ref _lastSavedTick);
+        if (last != 0 && now - last < intervalMs)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _saveScheduled, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Save();
+            }
+            finally
+            {
+                Volatile.Write(ref _saveScheduled, 0);
+            }
+        });
+    }
+
     public void Save()
     {
         try
@@ -78,11 +110,15 @@ internal sealed class HistoryStore
                 copy = _items.ToList();
             }
 
-            var directory = System.IO.Path.GetDirectoryName(PathName)!;
-            Directory.CreateDirectory(directory);
-            var temporary = PathName + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(copy, JsonOptions));
-            File.Move(temporary, PathName, true);
+            lock (_saveGate)
+            {
+                var directory = System.IO.Path.GetDirectoryName(PathName)!;
+                Directory.CreateDirectory(directory);
+                var temporary = PathName + ".tmp";
+                File.WriteAllText(temporary, JsonSerializer.Serialize(copy, JsonOptions));
+                File.Move(temporary, PathName, true);
+                Volatile.Write(ref _lastSavedTick, Environment.TickCount64);
+            }
         }
         catch
         {

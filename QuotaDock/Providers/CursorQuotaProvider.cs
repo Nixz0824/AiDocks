@@ -12,9 +12,11 @@ namespace QuotaDock.Providers;
 public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
 {
     private const string UsageUrl = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+    // Grok Build / Cursor state.vscdb can grow to gigabytes; never copy giant DBs to %TEMP%.
+    internal const long MaxSnapshotCopyBytes = 128L * 1024 * 1024;
 
     public string Id => "cursor";
-    public string DisplayName => "Cursor Usage";
+    public string DisplayName => "Grok Build";
     public string Glyph => "▸";
     public string AccentHex => "#F4F4F5";
 
@@ -27,12 +29,12 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException)
         {
-            return ProviderResult.Unavailable(this, "Cursor 登录文件无法读取");
+            return ProviderResult.Unavailable(this, "Grok Build（原 Cursor）登录文件无法读取");
         }
 
         if (string.IsNullOrWhiteSpace(token))
         {
-            return ProviderResult.Missing(this, "请先登录 Cursor 桌面应用");
+            return ProviderResult.Missing(this, "请先登录 Grok Build（原 Cursor）桌面应用");
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, UsageUrl)
@@ -42,25 +44,25 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("Connect-Protocol-Version", "1");
-        request.Headers.UserAgent.ParseAdd("QuotaDock/0.5.1");
+        request.Headers.UserAgent.ParseAdd($"QuotaDock/{Services.AppUpdate.CurrentVersion}");
 
         try
         {
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                return ProviderResult.AuthenticationRequired(this, "请重新登录 Cursor");
+                return ProviderResult.AuthenticationRequired(this, "请重新登录 Grok Build（原 Cursor）");
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                return ProviderResult.Unavailable(this, $"Cursor 返回 {(int)response.StatusCode}");
+                return ProviderResult.Unavailable(this, $"Grok Build 返回 {(int)response.StatusCode}");
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var windows = await ParseUsageAsync(stream, cancellationToken);
             return windows.Count == 0
-                ? ProviderResult.Unavailable(this, "Cursor 未返回可用额度窗口")
+                ? ProviderResult.Unavailable(this, "Grok Build 未返回可用额度窗口")
                 : new QuotaSnapshot(Id, DisplayName, Glyph, AccentHex, windows, DateTimeOffset.Now, ProviderState.Ready);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -69,15 +71,15 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
         }
         catch (OperationCanceledException)
         {
-            return ProviderResult.Unavailable(this, "Cursor 请求超时");
+            return ProviderResult.Unavailable(this, "Grok Build 请求超时");
         }
         catch (HttpRequestException)
         {
-            return ProviderResult.Unavailable(this, "Cursor 网络不可用");
+            return ProviderResult.Unavailable(this, "Grok Build 网络不可用");
         }
         catch (Exception)
         {
-            return ProviderResult.Unavailable(this, "Cursor 暂时无法读取");
+            return ProviderResult.Unavailable(this, "Grok Build 暂时无法读取");
         }
     }
 
@@ -114,14 +116,46 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
             return null;
         }
 
+        CleanupLegacySnapshot();
+
         try
         {
-            return QueryAccessToken(databasePath);
+            return QueryAccessToken(databasePath, immutable: false);
         }
         catch (Exception)
         {
+            // Prefer lock-free immutable read before ever copying state.vscdb (which can be multi-GB).
+            try
+            {
+                var directImmutable = QueryAccessToken(databasePath, immutable: true);
+                if (!string.IsNullOrWhiteSpace(directImmutable))
+                {
+                    return directImmutable;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall back to small-file snapshot copy only when DB size is safe.
+            }
+
             var snapshot = CopySnapshot(databasePath);
-            return snapshot is null ? null : QueryAccessToken(snapshot);
+            if (snapshot is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return QueryAccessToken(snapshot, immutable: false);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                DeleteSnapshot(snapshot);
+            }
         }
     }
 
@@ -141,29 +175,30 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
 
     private static IEnumerable<string> CredentialPaths()
     {
-        var configured = Environment.GetEnvironmentVariable("CURSOR_STATE_VSCDB");
+        var configured = Environment.GetEnvironmentVariable("GROK_BUILD_STATE_VSCDB")
+                         ?? Environment.GetEnvironmentVariable("CURSOR_STATE_VSCDB");
         if (!string.IsNullOrWhiteSpace(configured))
         {
             yield return configured;
         }
 
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        foreach (var product in new[] { "Cursor", "Cursor Nightly", "Cursor Dev" })
+        foreach (var product in new[] { "Grok Build", "Grok Build Nightly", "Cursor", "Cursor Nightly", "Cursor Dev" })
         {
             yield return Path.Combine(appData, product, "User", "globalStorage", "state.vscdb");
         }
     }
 
-    private static string? QueryAccessToken(string databasePath)
+    private static string? QueryAccessToken(string databasePath, bool immutable)
     {
         const string sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1";
-        var value = WinSqlite.QueryText(databasePath, sql, "cursorAuth/accessToken")?.Trim();
+        var value = WinSqlite.QueryText(databasePath, sql, "cursorAuth/accessToken", immutable)?.Trim();
         if (!string.IsNullOrWhiteSpace(value))
         {
             return value;
         }
 
-        var legacy = WinSqlite.QueryText(databasePath, sql, "cursorAuthStatus")?.Trim();
+        var legacy = WinSqlite.QueryText(databasePath, sql, "cursorAuthStatus", immutable)?.Trim();
         if (string.IsNullOrWhiteSpace(legacy))
         {
             return null;
@@ -186,9 +221,14 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
     {
         try
         {
+            if (new FileInfo(databasePath).Length > MaxSnapshotCopyBytes)
+            {
+                return null;
+            }
+
             var directory = Path.Combine(Path.GetTempPath(), "QuotaDock");
             Directory.CreateDirectory(directory);
-            var snapshot = Path.Combine(directory, "cursor-state.vscdb");
+            var snapshot = Path.Combine(directory, $"cursor-state-{Guid.NewGuid():N}.vscdb");
             File.Copy(databasePath, snapshot, true);
             foreach (var suffix in new[] { "-wal", "-shm" })
             {
@@ -205,6 +245,30 @@ public sealed class CursorQuotaProvider(HttpClient httpClient) : IQuotaProvider
         {
             return null;
         }
+    }
+
+    private static void DeleteSnapshot(string snapshotPath)
+    {
+        foreach (var path in new[] { snapshotPath, snapshotPath + "-wal", snapshotPath + "-shm" })
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of transient temp copy.
+            }
+        }
+    }
+
+    private static void CleanupLegacySnapshot()
+    {
+        var legacy = Path.Combine(Path.GetTempPath(), "QuotaDock", "cursor-state.vscdb");
+        DeleteSnapshot(legacy);
     }
 
     private static void AddWindow(
